@@ -100,6 +100,58 @@ from eruption_forecast.model.model_trainer import ModelTrainer
 | `with_evaluation` | `bool` | `True` | `True` → `train_and_evaluate()`; `False` → `train()` |
 | `**kwargs` | — | — | Forwarded to the dispatched method |
 
+### Merge Methods
+
+| Method | Description |
+|--------|-------------|
+| `merge_models(output_path=None)` | Bundle all seed models for this classifier into a single `SeedEnsemble` `.pkl`. Default output: same directory as the registry CSV, named `merged_model_{suffix}.pkl`. Requires training to have been run first (`self.csv` must be set). |
+| `merge_classifier_models(trained_models, output_path=None)` | Bundle multiple classifier registry CSVs into one `dict[str, SeedEnsemble]` `.pkl`. Accepts `{"rf": "path/to/rf.csv", "xgb": "path/to/xgb.csv"}`. |
+
+---
+
+## SeedEnsemble
+
+Bundles all seed models for a single classifier into one serialisable object. Subclasses `sklearn.base.BaseEstimator` and `ClassifierMixin`.
+
+```python
+from eruption_forecast.model.seed_ensemble import SeedEnsemble
+# or
+from eruption_forecast.model import SeedEnsemble
+```
+
+### Construction
+
+```python
+# Build from a trained-model registry CSV
+ensemble = SeedEnsemble.from_registry("path/to/trained_model_*.csv")
+
+# Load a previously saved ensemble
+ensemble = SeedEnsemble.load("path/to/merged_model_*.pkl")
+```
+
+### Methods
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `SeedEnsemble.from_registry(registry_csv)` | `SeedEnsemble` | Load all seeds from a registry CSV into memory |
+| `SeedEnsemble.load(path)` | `SeedEnsemble` | Restore from a `.pkl` file written by `save()` |
+| `predict_proba(X)` | `np.ndarray (n, 2)` | sklearn-compatible class probabilities — column 0: P(non-eruption), column 1: mean P(eruption) across seeds |
+| `predict(X)` | `np.ndarray (n,)` | Binary predictions using 0.5 threshold on mean P(eruption) |
+| `predict_with_uncertainty(X, threshold)` | `tuple[ndarray × 4]` | `(mean_probability, std, confidence, prediction)` — richer output than `predict_proba()` |
+| `save(path)` | `None` | Serialise with joblib to a single `.pkl` |
+| `len(ensemble)` | `int` | Number of seeds in the bundle |
+
+### Standalone merge functions
+
+```python
+from eruption_forecast.utils.ml import merge_seed_models, merge_all_classifiers
+```
+
+| Function | Description |
+|----------|-------------|
+| `merge_seed_models(registry_csv, output_path=None)` | One classifier → one `SeedEnsemble` `.pkl`. Default name: `merged_model_{suffix}.pkl` alongside the registry CSV. |
+| `merge_all_classifiers(trained_models, output_path=None)` | Multiple classifiers → one `dict[str, SeedEnsemble]` `.pkl`. `trained_models` is `{"rf": "rf_registry.csv", ...}`. Default name: `merged_classifiers_{suffix}.pkl` in the `trainings/` root. |
+
 ---
 
 ## ModelPredictor
@@ -116,7 +168,7 @@ from eruption_forecast.model.model_predictor import ModelPredictor
 |-----------|------|---------|-------------|
 | `start_date` | `str \| datetime` | — | Start of prediction period |
 | `end_date` | `str \| datetime` | — | End of prediction period |
-| `trained_models` | `str \| dict[str, str]` | — | Single registry CSV path or `{name: path}` dict for multi-model consensus |
+| `trained_models` | `str \| dict[str, str]` | — | Single registry CSV path, path to a merged `.pkl` (`SeedEnsemble` or `dict[str, SeedEnsemble]`), or `{name: path}` dict for multi-model consensus |
 | `overwrite` | `bool` | `False` | Overwrite existing output files |
 | `n_jobs` | `int` | `1` | Parallel jobs |
 | `output_dir` | `str \| None` | `None` | Output directory |
@@ -169,6 +221,21 @@ Single-seed evaluation.
 from eruption_forecast import ModelEvaluator
 ```
 
+### Constructor Parameters
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `model` | `BaseEstimator \| GridSearchCV` | — | Fitted sklearn estimator |
+| `X_test` | `pd.DataFrame` | — | Test feature DataFrame |
+| `y_test` | `pd.Series` | — | True test labels |
+| `model_name` | `str` | `"model"` | Identifier used in filenames and plot titles |
+| `output_dir` | `str \| None` | `None` | Output directory; when `None`, auto-constructed as `output/trainings/evaluations/{clf-slug}/{cv-slug}/` |
+| `cv_name` | `str` | `"cv"` | CV strategy name slugified into the default output path (e.g. `"StratifiedKFold"` → `stratified-k-fold`) |
+| `selected_features` | `list[str] \| None` | `None` | Filter `X_test` to these columns before predicting |
+| `random_state` | `int \| None` | `None` | Seed for filename prefix |
+| `root_dir` | `str \| None` | `None` | Anchor for resolving relative `output_dir` |
+| `verbose` | `bool` | `False` | Emit progress log messages |
+
 ### Key Methods
 
 | Method | Description |
@@ -217,12 +284,60 @@ ev = MultiModelEvaluator(
 | `plot_confusion_matrix()` | `trained_model_csv` | Summed confusion matrix |
 | `plot_threshold_analysis()` | `trained_model_csv` | Mean metrics vs threshold ± std |
 | `plot_feature_importance()` | `trained_model_csv` | Mean importance ± std error bars |
-| `plot_shap_summary()` | `trained_model_csv` | Mean \|SHAP\| bar chart |
+| `plot_shap_summary()` | `trained_model_csv` | Aggregate SHAP beeswarm across seeds |
 | `plot_seed_stability()` | `trained_model_csv` | Violin plot of a metric across seeds |
 | `plot_frequency_band_contribution()` | `trained_model_csv` | Feature counts per seismic band |
 | `get_aggregate_metrics()` | `metrics_dir` | DataFrame: metric × mean/std/min/max |
 | `get_metrics_list()` | `metrics_dir` | Raw per-seed metrics as list of dicts |
 | `save_aggregate_metrics(path=None)` | `metrics_dir` | Saves summary to CSV |
+
+---
+
+## ClassifierComparator
+
+Compare multiple classifiers side-by-side with ranking tables and comparison plots.
+
+```python
+from eruption_forecast.model import ClassifierComparator
+```
+
+### Constructor
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `classifiers` | `dict[str, str]` | required | Mapping of classifier name → trained-model registry CSV path |
+| `output_dir` | `str \| None` | `None` | Root output directory (defaults to `cwd/output/comparison/`) |
+| `metrics` | `str \| list[str] \| None` | `None` | Metrics for plots; `None` uses all `DEFAULT_METRICS` |
+
+```python
+# From a dict
+comparator = ClassifierComparator(
+    classifiers={
+        "rf":  "output/.../trained_model_rf_...csv",
+        "xgb": "output/.../trained_model_xgb_...csv",
+    },
+    metrics=["f1_score", "roc_auc"],  # or None for all DEFAULT_METRICS
+)
+
+# From a JSON file  {name: csv_path, ...}
+comparator = ClassifierComparator.from_json(
+    "output/VG.OJN.00.EHZ/evaluations_trained_models.json",
+    metrics=["f1_score", "roc_auc"],
+)
+```
+
+### Key Methods
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `ClassifierComparator.from_json(json_path, output_dir, metrics)` | `Self` | Load classifiers from a JSON file and construct instance |
+| `get_metrics_table()` | `pd.DataFrame` | Aggregate metrics for all classifiers (one row per classifier) |
+| `get_ranking(metric, by)` | `pd.DataFrame` | Sorted ranking with rank column; default metric `"recall"`; saved to `metrics/ranking_{metric}.csv` |
+| `plot_metric_bar(metrics, save, filename, dpi)` | `dict[str, Figure]` | Bar chart per metric (mean ± std) + `"all"` overview; saved to `figures/metric_bar_{metric}.png` + `metric_bar_all.png` |
+| `plot_seed_stability(metrics, save, filename, dpi)` | `dict[str, Figure]` | Violin + strip per metric + `"all"` overview; saved to `figures/seed_stability_{metric}.png` + `seed_stability_all.png` |
+| `plot_comparison_grid(metrics, save, filename, dpi)` | `Figure` | Grid of subplots (rows = classifiers, cols = metrics); saved to `figures/comparison_grid.png` |
+| `plot_roc(save, filename, dpi, show_individual)` | `Figure` | Overlaid mean ROC curves with ± std bands; saved to `figures/comparison_roc.png` |
+| `plot_all(dpi)` | `dict[str, Any]` | All plots + ranking; keys: `metric_bar`, `seed_stability`, `comparison_grid`, `roc`, `ranking` |
 
 ---
 

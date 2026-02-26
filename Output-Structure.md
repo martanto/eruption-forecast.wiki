@@ -33,9 +33,12 @@ output/
     │
     ├── trainings/
     │   │
-    │   ├── model-with-evaluation/            # Output of train_and_evaluate()
-    │   │   └── {classifier-slug}/            # e.g., random-forest-classifier
-    │   │       └── {cv-slug}/                # e.g., stratified-shuffle-split
+    │   ├── evaluations/            # Output of train(with_evaluation=True)
+    │   │   ├── evaluations_trained_models.json   # {ClassifierName: trained_model_*.csv} registry
+    │   │   ├── evaluations_config.yaml           # Pipeline config snapshot (written by save_model)
+    │   │   ├── evaluations_forecast_model.pkl    # Serialised ForecastModel (written by save_model)
+    │   │   └── {classifier-slug}/                # e.g., random-forest-classifier
+    │   │       └── {cv-slug}/                    # e.g., stratified-shuffle-split
     │   │           ├── features/
     │   │           │   ├── significant_features/     # Per-seed top-N features
     │   │           │   │   ├── 00000.csv
@@ -66,12 +69,18 @@ output/
     │   │           │   ├── aggregate_confusion_matrix.png / .csv
     │   │           │   ├── aggregate_threshold_analysis.png / .csv
     │   │           │   ├── aggregate_feature_importance.png / .csv
+    │   │           │   ├── aggregate_shap_summary.png
+    │   │           │   ├── aggregate_shap_summary.pkl   # shap.Explanation (joblib)
     │   │           │   └── aggregate_metrics.csv
     │   │           ├── trained_model_{suffix}.csv    # Registry of all trained models
+    │   │           ├── merged_model_{suffix}.pkl     # SeedEnsemble (all seeds merged — optional)
     │   │           ├── all_metrics_{suffix}.csv      # All per-seed metrics
     │   │           └── metrics_summary_{suffix}.csv  # Mean ± std summary
     │   │
-    │   └── model-only/                       # Output of train()
+    │   └── predictions/                       # Output of train(with_evaluation=False)
+    │       ├── predictions_trained_models.json   # {ClassifierName: trained_model_*.csv} registry
+    │       ├── predictions_config.yaml           # Pipeline config snapshot (written by save_model)
+    │       ├── predictions_forecast_model.pkl    # Serialised ForecastModel (written by save_model)
     │       └── {classifier-slug}/
     │           └── {cv-slug}/
     │               ├── features/
@@ -85,15 +94,18 @@ output/
     │               ├── models/
     │               │   ├── 00000.pkl
     │               │   └── ...
-    │               └── trained_model_{suffix}.csv    # Registry used by ModelPredictor
+    │               ├── trained_model_{suffix}.csv    # Registry used by ModelPredictor
+    │               └── merged_model_{suffix}.pkl     # SeedEnsemble (optional — call merge_models())
+    │
+    ├── trainings/merged_classifiers_{suffix}.pkl   # Multi-classifier bundle (optional — call merge_classifier_models())
     │
     ├── forecast/
     │   ├── predictions.csv                   # Forecast output (predict_proba)
     │   └── figures/
     │       └── eruption_forecast.png
     │
-    ├── config.yaml                           # Saved pipeline config (written by save_config())
-    └── forecast_model.pkl                    # Serialised ForecastModel (written by save_model())
+    ├── config_forecast.yaml                  # Pipeline config snapshot (written by forecast())
+    └── forecast_model.pkl                    # Serialised ForecastModel (default path for save_model())
 ```
 
 ---

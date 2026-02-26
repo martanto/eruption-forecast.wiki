@@ -1,9 +1,10 @@
 # Evaluation and Forecasting
 
-This page covers how to evaluate trained models and run inference on new seismic data. Three classes are involved:
+This page covers how to evaluate trained models and run inference on new seismic data. Four classes are involved:
 
 - **`ModelEvaluator`** — evaluates a single trained model (one seed) against a held-out test set.
 - **`MultiModelEvaluator`** — aggregates metrics and plots across all seeds produced by `train_and_evaluate()`.
+- **`ClassifierComparator`** — compares multiple classifiers side-by-side with ranking tables and comparison plots.
 - **`ModelPredictor`** — runs inference using models trained by `ModelTrainer.train()`, in either evaluation or forecast mode.
 
 ---
@@ -25,8 +26,10 @@ evaluator = ModelEvaluator(
     model=trained_model,
     X_test=X_test,
     y_test=y_test,
-    model_name="xgb_42",
-    output_dir="output/eval",
+    model_name="XGBClassifier",
+    cv_name="StratifiedKFold",
+    # output_dir is optional: defaults to
+    # output/trainings/evaluations/xgb-classifier/stratified-k-fold/
 )
 ```
 
@@ -39,9 +42,19 @@ evaluator = ModelEvaluator.from_files(
     y_test="output/features/label_features.csv",
     selected_features=["feat_a", "feat_b"],  # optional: restrict to a feature subset
     model_name="xgb_42",
-    output_dir="output/eval",
+    output_dir="output/eval",  # explicit path overrides the default
 )
 ```
+
+**Default output path** — when `output_dir` is omitted, `ModelEvaluator` auto-constructs the path from `model_name` and `cv_name`:
+
+| `model_name` | `cv_name` | Resolved `output_dir` |
+|---|---|---|
+| `"model"` (default) | `"cv"` (default) | `<cwd>/output/trainings/evaluations/model/cv/` |
+| `"RandomForestClassifier"` | `"StratifiedKFold"` | `<cwd>/output/trainings/evaluations/random-forest-classifier/stratified-k-fold/` |
+| `"XGBClassifier"` | `"ShuffleSplit"` | `<cwd>/output/trainings/evaluations/xgb-classifier/shuffle-split/` |
+
+Both names are passed through `slugify_class_name()` — `CamelCase` → `kebab-case`. This convention matches the directory structure produced by `ModelTrainer.train_and_evaluate()`.
 
 Once created, inspect the model with:
 
@@ -134,7 +147,7 @@ Three construction modes are available:
 ```python
 from eruption_forecast import MultiModelEvaluator
 
-base = "output/trainings/model-with-evaluation/xgb-classifier/stratified-shuffle-split"
+base = "output/trainings/evaluations/xgb-classifier/stratified-shuffle-split"
 trained_model_csv = f"{base}/trained_model_XGBClassifier-StratifiedShuffleSplit_rs-0_ts-500_top-20.csv"
 
 # Mode 1: registry CSV only — enables aggregate plots
@@ -182,7 +195,7 @@ Individual plot methods (each accepts `save=True`, `filename=None`, `dpi=150`, a
 | `plot_confusion_matrix(normalize=None)` | Summed confusion matrix across all seeds |
 | `plot_threshold_analysis(show_individual=True)` | Mean metric curves vs. threshold with ±1 std bands |
 | `plot_feature_importance(top_n=20)` | Mean importance per feature with ±1 std error bars |
-| `plot_shap_summary(max_display=20)` | Mean absolute SHAP bar chart across seeds — requires `shap>=0.46` |
+| `plot_shap_summary(max_display=20)` | Aggregate SHAP beeswarm showing feature contributions across seeds — requires `shap>=0.46` |
 | `plot_seed_stability(metric="f1_score")` | Violin plot of a chosen metric across seeds |
 | `plot_frequency_band_contribution()` | Feature counts per seismic frequency band |
 
@@ -222,6 +235,120 @@ path = evaluator.save_aggregate_metrics("my_summary.csv")
 
 ---
 
+## ClassifierComparator — Side-by-Side Comparison
+
+`ClassifierComparator` accepts a mapping of classifier names to trained-model registry CSV paths, builds one `MultiModelEvaluator` per classifier, and generates cross-classifier comparison plots and a ranking table.
+
+### Constructor
+
+```python
+from eruption_forecast.model import ClassifierComparator
+
+comparator = ClassifierComparator(
+    classifiers={
+        "rf":  "output/.../trainings/evaluations/rf/stratified/trained_model_rf_...csv",
+        "xgb": "output/.../trainings/evaluations/xgb/stratified/trained_model_xgb_...csv",
+        "gb":  "output/.../trainings/evaluations/gb/stratified/trained_model_gb_...csv",
+    },
+    output_dir="output/comparison",   # optional — defaults to cwd/output/comparison
+    metrics=["f1_score", "roc_auc"],  # optional — defaults to all DEFAULT_METRICS
+)
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `classifiers` | `dict[str, str]` | required | Classifier name → trained-model registry CSV path |
+| `output_dir` | `str \| None` | `None` | Root output directory; defaults to `cwd/output/comparison/` |
+| `metrics` | `str \| list[str] \| None` | `None` | Metrics for plots and ranking; `None` uses all `DEFAULT_METRICS` |
+
+`DEFAULT_METRICS`: `f1_score`, `roc_auc`, `pr_auc`, `balanced_accuracy`, `precision`, `recall`, `specificity`, `sensitivity`.
+
+Each CSV path must exist on disk. A `FileNotFoundError` is raised otherwise. The companion `metrics/` directory (sibling to each registry CSV) is detected automatically for per-seed JSON metrics.
+
+Alternatively, load classifiers from a JSON file using the `from_json` classmethod:
+
+```python
+# evaluations_trained_models.json — {"ClassifierName": "/path/to/trained_model_*.csv", ...}
+comparator = ClassifierComparator.from_json(
+    "output/VG.OJN.00.EHZ/evaluations_trained_models.json",
+    output_dir="output/comparison",
+    metrics=["f1_score", "roc_auc"],
+)
+```
+
+### Metrics table
+
+```python
+# Wide DataFrame: one row per classifier, columns like f1_score_mean / f1_score_std
+table = comparator.get_metrics_table()
+print(table[["f1_score_mean", "f1_score_std", "roc_auc_mean"]])
+```
+
+### Ranking
+
+Ranks classifiers by a single metric (default: `recall`) and saves one CSV.
+
+```python
+# Sorted descending by mean recall; saved to metrics/ranking_recall.csv
+ranking = comparator.get_ranking()
+
+# Custom metric
+ranking = comparator.get_ranking(metric="roc_auc", by="mean")
+print(ranking.head())
+```
+
+### Comparison plots
+
+Each plot method returns a `dict[str, plt.Figure]` keyed by metric name. When more than one metric is requested, an additional `"all"` key contains a combined subplot grid (max 4 columns per row).
+
+| Method | Returns | Saved filenames |
+|--------|---------|-----------------|
+| `plot_metric_bar(metrics)` | `dict[str, Figure]` | `metric_bar_{metric}.png` per metric + `metric_bar_all.png` |
+| `plot_seed_stability(metrics)` | `dict[str, Figure]` | `seed_stability_{metric}.png` per metric + `seed_stability_all.png` |
+| `plot_comparison_grid(metrics)` | `Figure` | `comparison_grid.png` |
+| `plot_roc()` | `Figure` | `comparison_roc.png` |
+| `plot_all()` | `dict[str, Any]` | all of the above |
+
+```python
+# Individual plot methods
+figs_bar = comparator.plot_metric_bar(metrics=["f1_score", "roc_auc"])
+# figs_bar == {"f1_score": Figure, "roc_auc": Figure, "all": Figure}
+
+figs_violin = comparator.plot_seed_stability(metrics=["f1_score", "roc_auc"])
+# figs_violin == {"f1_score": Figure, "roc_auc": Figure, "all": Figure}
+
+# All plots at once
+results = comparator.plot_all(dpi=150)
+# results == {
+#     "metric_bar":      dict[str, Figure],   # one per metric + "all"
+#     "seed_stability":  dict[str, Figure],   # one per metric + "all"
+#     "comparison_grid": Figure,
+#     "roc":             Figure,
+#     "ranking":         DataFrame,           # ranked by recall
+# }
+```
+
+Figures are saved to `{output_dir}/figures/` and the ranking CSV to `{output_dir}/metrics/`.
+
+### Output structure
+
+```
+output/comparison/
+├── figures/
+│   ├── metric_bar_f1_score.png
+│   ├── metric_bar_roc_auc.png
+│   ├── metric_bar_all.png
+│   ├── seed_stability_f1_score.png
+│   ├── seed_stability_roc_auc.png
+│   ├── seed_stability_all.png
+│   ├── comparison_grid.png
+│   └── comparison_roc.png
+└── metrics/
+    └── ranking_recall.csv
+```
+
+---
+
 ## ModelPredictor — Inference on New Data
 
 `ModelPredictor` runs inference using models trained by `ModelTrainer.train()`. It supports two modes:
@@ -241,7 +368,7 @@ from eruption_forecast.model.model_predictor import ModelPredictor
 |-----------|------|---------|-------------|
 | `start_date` | `str \| datetime` | — | Start of the prediction period (format: YYYY-MM-DD) |
 | `end_date` | `str \| datetime` | — | End of the prediction period (format: YYYY-MM-DD) |
-| `trained_models` | `str \| dict[str, str]` | — | Single `trained_model_*.csv` path or a `{name: path}` dict for multi-model consensus |
+| `trained_models` | `str \| dict[str, str]` | — | Single `trained_model_*.csv` path, a merged `SeedEnsemble` `.pkl` path, a multi-classifier bundle `.pkl` path, or a `{name: path}` dict for multi-model consensus |
 | `overwrite` | `bool` | `False` | Overwrite existing output files |
 | `n_jobs` | `int` | `1` | Number of parallel jobs for feature extraction |
 | `output_dir` | `str \| None` | `None` | Output directory; defaults to `<root_dir>/output/predictions` |
@@ -308,6 +435,51 @@ df_forecast = predictor.predict_proba(
 
 Results are saved to `predictions.csv` in `output_dir`. When `plot=True`, an eruption forecast plot is saved to `figures/eruption_forecast.png`.
 
+### Using a merged SeedEnsemble pkl
+
+Instead of passing a CSV registry (which loads 500 `.pkl` files on every call), pass a merged `.pkl` produced by `ModelTrainer.merge_models()` or `merge_seed_models()`. `ModelPredictor` detects the file type automatically.
+
+**Single merged classifier:**
+
+```python
+predictor = ModelPredictor(
+    start_date="2025-03-16",
+    end_date="2025-03-28",
+    trained_models="output/.../merged_model_RandomForestClassifier-StratifiedKFold_rs-0_ts-500_top-20.pkl",
+    output_dir="output/predictions",
+)
+
+df_forecast = predictor.predict_proba(
+    tremor_data="path/to/tremor.csv",
+    window_size=2,
+    window_step=12,
+    window_step_unit="hours",
+    plot=True,
+)
+```
+
+**Multi-classifier bundle** (all ensembles in one file):
+
+```python
+predictor = ModelPredictor(
+    start_date="2025-03-16",
+    end_date="2025-03-28",
+    trained_models="output/.../trainings/merged_classifiers_rf_xgb_rs-0_ts-500_top-20.pkl",
+)
+df_forecast = predictor.predict_proba(...)
+```
+
+You can also use `SeedEnsemble` directly without going through `ModelPredictor`:
+
+```python
+from eruption_forecast.model.seed_ensemble import SeedEnsemble
+
+ensemble = SeedEnsemble.load("merged_model_*.pkl")
+mean_p, std, conf, pred = ensemble.predict_with_uncertainty(features_df)
+# or sklearn-style:
+proba = ensemble.predict_proba(features_df)   # (n_samples, 2)
+```
+
 ### Multi-model consensus
 
 Pass a `{name: path}` dict to `trained_models` to enable multi-model consensus. `predict_proba()` first aggregates predicted probabilities within each classifier across its seeds, then computes a consensus across all classifiers.
@@ -317,8 +489,8 @@ predictor = ModelPredictor(
     start_date="2025-03-16",
     end_date="2025-03-22",
     trained_models={
-        "rf":  "output/VG.OJN.00.EHZ/trainings/model-only/random-forest-classifier/stratified-shuffle-split/trained_model_RandomForestClassifier-StratifiedShuffleSplit_rs-0_ts-500_top-20.csv",
-        "xgb": "output/VG.OJN.00.EHZ/trainings/model-only/xgb-classifier/stratified-shuffle-split/trained_model_XGBClassifier-StratifiedShuffleSplit_rs-0_ts-500_top-20.csv",
+        "rf":  "output/VG.OJN.00.EHZ/trainings/predictions/random-forest-classifier/stratified-shuffle-split/trained_model_RandomForestClassifier-StratifiedShuffleSplit_rs-0_ts-500_top-20.csv",
+        "xgb": "output/VG.OJN.00.EHZ/trainings/predictions/xgb-classifier/stratified-shuffle-split/trained_model_XGBClassifier-StratifiedShuffleSplit_rs-0_ts-500_top-20.csv",
     },
     output_dir="output/predictions",
 )
