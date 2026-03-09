@@ -168,6 +168,8 @@ fm.set_feature_selection_method("combined").train(...)
 
 After training completes, all 500 seed models can be bundled into a single `.pkl` file. This eliminates the per-seed file I/O at prediction time and produces a `SeedEnsemble` that is sklearn-compatible.
 
+`SeedEnsemble` and `ClassifierEnsemble` both inherit from `BaseEnsemble`, which provides the `save()` / `load()` persistence logic. You never need to call joblib directly.
+
 ```
   500 × model.pkl  +  500 × significant_features.csv
            │
@@ -175,6 +177,11 @@ After training completes, all 500 seed models can be bundled into a single `.pkl
            │
     merged_model_{suffix}.pkl
     (SeedEnsemble — all estimators + feature lists in one object)
+           │
+           ▼  trainer.merge_classifier_models({"rf": ..., "xgb": ...})
+           │
+    merged_classifiers_{suffix}.pkl
+    (ClassifierEnsemble — one SeedEnsemble per classifier)
 ```
 
 ```python
@@ -187,15 +194,48 @@ bundle_path = trainer.merge_classifier_models(
     {"rf": rf_trainer.csv, "xgb": xgb_trainer.csv}
 )
 # → .../trainings/merged_classifiers_{suffix}.pkl
+
+# Load and use directly (no ModelPredictor needed):
+from eruption_forecast.model.seed_ensemble import SeedEnsemble
+
+ensemble = SeedEnsemble.load(merged_path)
+mean_p, std, conf, pred = ensemble.predict_with_uncertainty(features_df)
+proba = ensemble.predict_proba(features_df)  # (n_samples, 2)
 ```
 
-The merged `.pkl` can be passed directly to `ModelPredictor.predict_proba()` instead of a CSV registry path — no other changes needed.
+The merged `.pkl` can also be passed directly to `ModelPredictor.predict_proba()` instead of a CSV registry path — no other changes needed.
 
 See [Evaluation and Forecasting](Evaluation-and-Forecasting) for how `ModelPredictor` handles merged files.
 
 ## Parallelism
 
-- `n_jobs` — outer loop: parallel seed workers (each seed is an independent job)
-- `grid_search_n_jobs` — inner loop: parallel folds inside each `GridSearchCV` call
+Two independent parallelism levels control training speed:
+
+- **`n_jobs`** — outer loop: parallel seed workers via `joblib.Parallel(backend="loky")`. Each worker runs one full seed independently (resample → feature selection → GridSearchCV → evaluate → save). The `loky` backend is used instead of `threading` for nested-parallelism safety.
+- **`grid_search_n_jobs`** — inner loop: parallel folds inside `GridSearchCV` and parallel workers inside `FeatureSelector` (tsfresh/RandomForest). These are separate scopes even though they share the same parameter.
 - Enforced: `n_jobs × grid_search_n_jobs ≤ cpu_count`
-- Uses `joblib.Parallel(backend="loky")` for nested-parallelism safety
+
+## GPU Acceleration (XGBoost only)
+
+XGBoost (`xgb`) and the voting ensemble (`voting`) support GPU training via `use_gpu=True`. Use `gpu_id` to pick a specific device on multi-GPU machines.
+
+```python
+trainer = ModelTrainer(
+    extracted_features_csv="output/features/all_features.csv",
+    label_features_csv="output/features/label_features.csv",
+    classifier="xgb",
+    use_gpu=True,    # enable CUDA
+    gpu_id=1,        # use second GPU (default: 0)
+)
+trainer.train(random_state=0, total_seed=500)
+```
+
+When `use_gpu=True` the following restrictions are automatically enforced:
+
+| Parallelism level | CPU (default) | GPU (`use_gpu=True`) |
+|---|---|---|
+| `n_jobs` (outer seed workers) | Configurable | Forced to `1` — multiple seeds sharing one GPU cause VRAM contention |
+| `GridSearchCV` inner `n_jobs` | Uses `grid_search_n_jobs` | Forced to `1` — parallel CV fold workers each claim the GPU simultaneously |
+| `FeatureSelector` inner `n_jobs` | Uses `grid_search_n_jobs` | **Unchanged** — feature selection is CPU-only (tsfresh / RandomForest) and safe to parallelise |
+
+> `use_gpu=True` has no effect on non-XGBoost classifiers (`rf`, `gb`, `svm`, etc.). Passing it with those classifiers emits a warning and training continues on CPU.
