@@ -9,11 +9,12 @@ src/eruption_forecast/
 │   ├── calculate_tremor.py    # CalculateTremor — main orchestrator
 │   ├── rsam.py                # Real Seismic Amplitude Measurement
 │   ├── dsar.py                # Displacement Seismic Amplitude Ratio
-│   ├── shanon_entropy.py      # Shannon Entropy metric
+│   ├── shannon_entropy.py     # Shannon Entropy metric
 │   └── tremor_data.py         # TremorData — wraps tremor CSV
 ├── label/               # Training label generation
-│   ├── label_builder.py       # LabelBuilder — sliding window labelling
-│   └── label_data.py          # LabelData — wraps label CSV
+│   ├── label_builder.py           # LabelBuilder — global sliding window labelling
+│   ├── dynamic_label_builder.py   # DynamicLabelBuilder — per-eruption windows
+│   └── label_data.py              # LabelData — wraps label CSV
 ├── features/            # Feature extraction & selection
 │   ├── features_builder.py    # FeaturesBuilder — tsfresh extraction
 │   ├── feature_selector.py    # FeatureSelector — 3-method selection
@@ -24,6 +25,7 @@ src/eruption_forecast/
 │   ├── model_predictor.py     # ModelPredictor — inference & forecasting
 │   ├── model_evaluator.py     # ModelEvaluator — single-seed evaluation
 │   ├── multi_model_evaluator.py  # MultiModelEvaluator — aggregate evaluation
+│   ├── base_ensemble.py       # BaseEnsemble — shared save/load mixin
 │   ├── seed_ensemble.py       # SeedEnsemble — all seeds, 1 classifier
 │   ├── classifier_ensemble.py # ClassifierEnsemble — N SeedEnsembles
 │   └── classifier_model.py    # ClassifierModel — classifier + grid management
@@ -100,7 +102,7 @@ Raw Seismic Data (SDS / FDSN)
 │  │   or        │   │ (10 classifiers,     │ │
 │  │  combined   │   │  3 CV strategies)    │ │
 │  └─────────────┘   └──────────────────────┘ │
-│         ↓  train_and_evaluate()  ↓ train()  │
+│         ↓  evaluate()  ↓ train()  │
 │    80/20 split + metrics   Full dataset     │
 └─────────┬───────────────────────────────────┘
           │  trained_model_*.csv  +  *.pkl
@@ -125,84 +127,73 @@ Raw Seismic Data (SDS / FDSN)
 
 ---
 
-## Research Workflow (`workflow.py`)
+## Research Workflow (`main.py`)
 
-`workflow.py` is the top-level research script. It runs the full pipeline in two
-parallel branches (train-with-evaluation and train-for-forecast), guarded by
-boolean stage flags so any completed stage can be skipped on re-runs.
+`main.py` is the top-level research script. It runs the full pipeline in two
+sequential branches — train-with-evaluation and train-for-prediction — both
+operating on the same `ForecastModel` instance.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                           workflow.py  —  Stage Flow                        │
+│                             main.py  —  Stage Flow                          │
 └─────────────────────────────────────────────────────────────────────────────┘
 
-  [RUN_CALCULATE]
+  fm = ForecastModel(root_dir, station, channel, …, n_jobs=6)
        │
        ▼
 ┌─────────────────┐
-│  Stage 1        │  CalculateTremor
-│  calculate()    │  SDS → RSAM / DSAR / Entropy → tremor_*.csv
-│                 │  dates: 2025-01-01 → 2025-08-24
+│  fm.calculate() │  CalculateTremor
+│                 │  SDS → RSAM / DSAR / Entropy → tremor_*.csv
+│                 │  dates: 2025-01-01 → 2025-12-31
 └────────┬────────┘
          │
-         │  for mode in ["train", "forecast"]:
-         │
-         ├───────────────────────────────────────────────────────────────────┐
-         │                                                                   │
-         │  mode = "train"                          mode = "forecast"        │
-         │                                                                   │
-         ▼                                                                   ▼
+         ├──────────────────────────────────────────────────────────────────┐
+         │                                                                  │
+         │  evaluate(fm)                              predict(fm)           │
+         │                                                                  │
+         ▼                                                                  ▼
 ┌─────────────────┐                                            ┌─────────────────┐
-│  build_label()  │  2025-01-01 → 2025-08-24                   │  build_label()  │  2025-01-01 → 2025-07-27
+│  build_label()  │  2025-01-01 → 2025-08-24                   │  build_label()  │  2025-07-28 → 2025-08-20
 │                 │  window_step=6h, dtf=2                     │                 │  window_step=6h, dtf=2
-│                 │  (full range — test split sees             │                 │  (shorter — leaves
-│                 │   all eruption events)                     │                 │   forecast headroom)
 └────────┬────────┘                                            └────────┬────────┘
          │                                                              │
          ▼                                                              ▼
 ┌─────────────────┐                                            ┌─────────────────┐
-│  extract_       │  FeaturesBuilder                           │  extract_       │  FeaturesBuilder
-│  features()     │  rsam_f2/f3/f4, dsar_f3-f4                 │  features()     │  (same kwargs)
+│ extract_        │  FeaturesBuilder                           │ extract_        │  FeaturesBuilder
+│ features()      │  rsam_f2/f3/f4, dsar_f3-f4                 │ features()      │  (same kwargs)
 │                 │  700+ tsfresh features → CSV               │                 │
 └────────┬────────┘                                            └────────┬────────┘
          │                                                              │
          ▼                                                              ▼
 ┌─────────────────┐                                            ┌─────────────────┐
 │  train()        │  ModelTrainer                              │  train()        │  ModelTrainer
-│  with_eval=True │  classifiers: lite-rf, rf                  │  with_eval=False│  (same classifiers)
+│  with_eval=True │  classifiers: lite-rf, rf, gb, xgb         │  with_eval=False│  (same classifiers)
 │                 │  cv: stratified, seeds: 500                │                 │  cv: stratified, seeds: 500
 │                 │  80/20 split → metrics JSON per seed       │                 │  full dataset → no metrics
-│                 │  → trainings/evaluations/…                 │                 │  → trainings/predictions/…
 └────────┬────────┘                                            └────────┬────────┘
          │                                                              │
-         │  [RUN_EVALUATE_PER_MODEL]                                    ▼
-         ▼                                                     ┌─────────────────┐
-┌─────────────────┐                                            │  forecast()     │  ModelPredictor
-│  MultiModel     │  per-classifier aggregate plots            │                 │  predict_proba
-│  Evaluator      │  ROC, PR, calibration, confusion,          │                 │  2025-07-28 → 2025-08-20
-│  (loop per clf) │  SHAP beeswarm, seed stability, …          │                 │  → predictions.csv
+         ▼                                                              ▼
+┌─────────────────┐                                            ┌─────────────────┐
+│ MultiModel      │  per-classifier aggregate plots            │  forecast()     │  ModelPredictor
+│ Evaluator       │  ROC, PR, calibration, confusion,          │                 │  predict_proba
+│ (loop per clf)  │  SHAP, seed stability, …                   │                 │  2025-07-28 → 2025-08-20
 └────────┬────────┘                                            └─────────────────┘
          │
-         │  [RUN_COMPARE_MODELS]  (requires ≥ 2 classifiers)
-         ▼
+         ▼  (when ≥ 2 classifiers)
 ┌─────────────────┐
-│  Classifier     │  cross-classifier metric bar,
-│  Comparator     │  seed stability, ROC overlay,
-│                 │  comparison grid → ranking CSV
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│  save_config()  │  [SAVE_CONFIG]  → config_workflow.yaml
+│ Classifier      │  cross-classifier comparison
+│ Comparator      │  metric bar, ROC overlay,
+│                 │  ranking CSV
 └─────────────────┘
 
 
-  Stage flags (module-level booleans):
+  Runtime flags (top-level constants in main.py):
   ┌──────────────────────────┬─────────────────────────────────────────────┐
-  │ RUN_CALCULATE            │ Stage 1 — tremor calculation                │
-  │ RUN_EVALUATE_PER_MODEL   │ MultiModelEvaluator plots per classifier    │
-  │ RUN_COMPARE_MODELS       │ ClassifierComparator cross-classifier plots │
-  │ SAVE_CONFIG              │ Persist pipeline YAML                       │
+  │ DEBUG                    │ Read from .env; reduces seeds to 10,        │
+  │                          │ classifiers to [lite-rf, rf]                │
+  │ N_JOBS                   │ 6 (outer parallelism)                       │
+  │ TRAINING_SEEDS           │ 500 (or 10 in DEBUG mode)                   │
+  │ CLASSIFIER               │ ["lite-rf", "rf", "gb", "xgb"]              │
   └──────────────────────────┴─────────────────────────────────────────────┘
 ```
 
@@ -225,7 +216,7 @@ boolean stage flags so any completed stage can be skipped on re-runs.
 - `CalculateTremor`: Main orchestrator (`calculate_tremor.py`)
 - `RSAM`: Mean amplitude metrics (`rsam.py`)
 - `DSAR`: Amplitude ratios between bands (`dsar.py`)
-- `ShanonEntropy`: Signal complexity metric (`shanon_entropy.py`)
+- `ShanonEntropy`: Signal complexity metric (`shannon_entropy.py`)
 - `TremorData`: Loads and validates tremor CSV files (`tremor_data.py`)
 - `SDS`: Reads SeisComP Data Structure files (`sources/sds.py`)
 - `FDSN`: Downloads seismic data from FDSN web services with local SDS caching (`sources/fdsn.py`)
@@ -260,8 +251,43 @@ calculate = CalculateTremor(
 - Uses `day_to_forecast` to look ahead N days before eruptions
 - Label filenames follow: `label_YYYY-MM-DD_YYYY-MM-DD_ws-X_step-X-unit_dtf-X.csv`
 
+**`DynamicLabelBuilder`** (extends `LabelBuilder`) generates one window per eruption:
+- Each window spans `days_before_eruption` days ending on the eruption date
+- Handles overlapping eruptions: when a secondary eruption's `day_to_forecast` period falls inside another eruption's window, both positive regions are marked (a warning is logged)
+- All per-eruption windows are concatenated into one DataFrame with globally unique IDs
+
+```
+LabelBuilder — one global window over the full date range
+─────────────────────────────────────────────────────────────────────
+ start_date                                              end_date
+ │                                                           │
+ ├──────────────────────── window ───────────────────────────┤
+ │           0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 E               │
+ │                               ↑           ↑               │
+ │                           dtf start   eruption            │
+ └───────────────────────────────────────────────────────────┘
+
+DynamicLabelBuilder — one window per eruption, overlaps handled
+─────────────────────────────────────────────────────────────────────
+ Eruption A  (2025-03-20)        Eruption B  (2025-03-23)
+ ┌───────────────────────────┐   ┌───────────────────────────┐
+ │ days_before_eruption = 10 │   │ days_before_eruption = 10 │
+ │                           │   │                           │
+ │ 0  0  0  0  0  0  1  1  E │   │ 0  1  1  1  1  1  1  1  E │
+ │                   ↑       │   │    ↑           ↑          │
+ │                dtf start  │   │ overlap from  dtf start   │
+ │                (Mar 18)   │   │ Eruption A    (Mar 20)    │
+ └───────────────────────────┘   └───────────────────────────┘
+                                   ↑ secondary overlap → warning logged
+   dtf = days to forecast
+   E = eruption date (is_erupted = 1)
+   1 = positive label within day_to_forecast window
+   0 = negative label
+```
+
 **Key classes:**
-- `LabelBuilder`: Creates labeled windows (`label_builder.py`)
+- `LabelBuilder`: Creates labeled windows over a global date range (`label_builder.py`)
+- `DynamicLabelBuilder`: Per-eruption windows with overlap handling (`dynamic_label_builder.py`)
 - `LabelData`: Loads label CSV and parses parameters from filename (`label_data.py`)
 
 ### 3. Tremor Matrix Building (`src/eruption_forecast/features/`)
@@ -288,20 +314,21 @@ calculate = CalculateTremor(
 
 **`ModelTrainer`** trains classifiers across multiple random seeds:
 - Supports 10 classifiers: `rf`, `gb`, `xgb`, `svm`, `lr`, `nn`, `dt`, `knn`, `nb`, `voting`
-- CV strategies: `shuffle`, `stratified`, `timeseries`
+- CV strategies: `shuffle`, `stratified`, `shuffle-stratified`, `timeseries`
 - Uses `RandomUnderSampler` to handle class imbalance
+- Feature selection runs once per seed and is shared across classifiers; results are written to `features/{cv-slug}/` rather than inside each classifier directory
 - Two training modes:
-  - `train_and_evaluate()`: 80/20 split → resample train → feature selection → CV → evaluate on test set → save
+  - `evaluate()`: 80/20 split → resample train → feature selection → CV → evaluate on test set → save
   - `train()`: Resample full dataset → feature selection → CV → save (no metrics)
 
 **Key classes:**
 - `ModelTrainer`: Multi-seed training and evaluation (`model_trainer.py`)
-  - `fit(with_evaluation=True)`: Dispatches to `train_and_evaluate()` or `train()` based on flag
+  - `fit(with_evaluation=True)`: Dispatches to `evaluate()` or `train()` based on flag
   - `n_jobs`: outer seed workers; `grid_search_n_jobs`: inner `GridSearchCV`/`FeatureSelector` workers
 - `ClassifierModel`: Manages classifier instances and hyperparameter grids (`classifier_model.py`)
 - `ModelEvaluator`: Computes metrics and plots for a fitted model (`model_evaluator.py`)
   - Methods: `get_metrics()`, `summary()`, `plot_all()`, `from_files()`
-  - `cv_name` parameter (default `"cv"`): slugified into the default output path `output/trainings/evaluations/{clf-slug}/{cv-slug}/` when `output_dir` is `None`
+  - `cv_name` parameter (default `"cv"`): slugified into the default output path `output/trainings/evaluations/classifiers/{clf-slug}/{cv-slug}/` when `output_dir` is `None`
 - `MultiModelEvaluator`: Aggregate evaluation across all seeds (`multi_model_evaluator.py`)
   - Methods: `plot_all()`, `plot_roc()`, `get_aggregate_metrics()`, `save_aggregate_metrics()`
 - `ModelPredictor`: Runs inference in evaluation or forecast mode (`model_predictor.py`)
@@ -320,7 +347,7 @@ calculate = CalculateTremor(
 │   │                                                                                              │  │
 │   │   .fit(with_evaluation=True)                     .fit(with_evaluation=False)                 │  │
 │   │           │                                                   │                              │  │
-│   │   train_and_evaluate()                                     train()                           │  │
+│   │   evaluate()                                     train()                           │  │
 │   │   80/20 split → resample                            full dataset → resample                  │  │
 │   │   → feature select → CV                              → feature select → CV                   │  │
 │   │   → eval on test set                                    (no evaluation)                      │  │
@@ -388,6 +415,7 @@ calculate = CalculateTremor(
   ClassifierComparator  → N models, N seeds,  N classifiers   (cross-classifier)
   SeedEnsemble          → N seeds,  1 classifier              (inference)
   ClassifierEnsemble    → N seeds,  N classifiers             (inference, consensus)
+  BaseEnsemble          → mixin providing save() / load()     (inherited by both)
   ─────────────────────────────────────────────────────────────────────────────
 ```
 
@@ -401,6 +429,7 @@ Two abstract base classes establish shared contracts:
 |-------|--------|---------|
 | `BaseDataContainer` | `data_container.py` | Abstract interface (`start_date_str`, `end_date_str`, `data`) shared by `TremorData` and `LabelData` |
 | `SeismicDataSource` | `sources/base.py` | Abstract interface (`get(date)`) and shared `_make_log_prefix(date)` helper for `SDS` and `FDSN` |
+| `BaseEnsemble` | `model/base_ensemble.py` | Mixin providing `save(path)` / `load(path)` via joblib; inherited by `SeedEnsemble` and `ClassifierEnsemble` |
 
 These classes are exported from the package root (`from eruption_forecast import BaseDataContainer`) and from `eruption_forecast.sources` respectively.
 
@@ -426,10 +455,10 @@ These classes are exported from the package root (`from eruption_forecast import
 | `utils/array.py` | `detect_maximum_outlier()`, `remove_outliers()` — Z-score based |
 | `utils/window.py` | `construct_windows()`, `calculate_window_metrics()` |
 | `utils/date_utils.py` | `to_datetime()`, `normalize_dates()`, `parse_label_filename()` |
-| `utils/ml.py` | `random_under_sampler()`, `get_significant_features()`, `load_labels_from_csv()` |
+| `utils/ml.py` | `random_under_sampler()`, `get_significant_features()`, `load_labels_from_csv()`, `merge_seed_models()`, `merge_all_classifiers()` |
 | `utils/validation.py` | `validate_random_state()`, `validate_date_ranges()`, `validate_window_step()`, `validate_columns()`, `check_sampling_consistency()` |
-| `utils/pathutils.py` | `resolve_output_dir()` — resolves relative paths against `root_dir` |
-| `utils/dataframe.py` | DataFrame shape/column validation helpers |
+| `utils/pathutils.py` | `resolve_output_dir()` — resolves relative paths against `root_dir`; `ensure_dir()` — canonical directory-creation helper |
+| `utils/dataframe.py` | `load_label_csv()` — loads label CSV with datetime index; DataFrame shape/column validation helpers |
 | `utils/formatting.py` | Human-readable text formatting (elapsed time, file sizes, etc.) |
 
 ---

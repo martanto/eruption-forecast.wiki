@@ -3,7 +3,7 @@
 This page covers how to evaluate trained models and run inference on new seismic data. Four classes are involved:
 
 - **`ModelEvaluator`** — evaluates a single trained model (one seed) against a held-out test set.
-- **`MultiModelEvaluator`** — aggregates metrics and plots across all seeds produced by `train_and_evaluate()`.
+- **`MultiModelEvaluator`** — aggregates metrics and plots across all seeds produced by `evaluate()`.
 - **`ClassifierComparator`** — compares multiple classifiers side-by-side with ranking tables and comparison plots.
 - **`ModelPredictor`** — runs inference using models trained by `ModelTrainer.train()`, in either evaluation or forecast mode.
 
@@ -11,7 +11,7 @@ This page covers how to evaluate trained models and run inference on new seismic
 
 ## ModelEvaluator — Single-Seed Evaluation
 
-`ModelEvaluator` computes classification metrics and generates diagnostic plots for a single trained model evaluated on a held-out test set. Use it after `train_and_evaluate()` (which saves per-seed test splits automatically) or after calling `ModelPredictor.predict_best()` (which returns a ready-made evaluator for the best-performing seed).
+`ModelEvaluator` computes classification metrics and generates diagnostic plots for a single trained model evaluated on a held-out test set. Use it after `evaluate()` (which saves per-seed test splits automatically) or after calling `ModelPredictor.predict_best()` (which returns a ready-made evaluator for the best-performing seed).
 
 ### Creating an evaluator
 
@@ -29,7 +29,7 @@ evaluator = ModelEvaluator(
     model_name="XGBClassifier",
     cv_name="StratifiedKFold",
     # output_dir is optional: defaults to
-    # output/trainings/evaluations/xgb-classifier/stratified-k-fold/
+    # output/trainings/evaluations/classifiers/xgb-classifier/stratified-k-fold/
 )
 ```
 
@@ -50,11 +50,11 @@ evaluator = ModelEvaluator.from_files(
 
 | `model_name` | `cv_name` | Resolved `output_dir` |
 |---|---|---|
-| `"model"` (default) | `"cv"` (default) | `<cwd>/output/trainings/evaluations/model/cv/` |
-| `"RandomForestClassifier"` | `"StratifiedKFold"` | `<cwd>/output/trainings/evaluations/random-forest-classifier/stratified-k-fold/` |
-| `"XGBClassifier"` | `"ShuffleSplit"` | `<cwd>/output/trainings/evaluations/xgb-classifier/shuffle-split/` |
+| `"model"` (default) | `"cv"` (default) | `<cwd>/output/trainings/evaluations/classifiers/model/cv/` |
+| `"RandomForestClassifier"` | `"StratifiedKFold"` | `<cwd>/output/trainings/evaluations/classifiers/random-forest-classifier/stratified-k-fold/` |
+| `"XGBClassifier"` | `"ShuffleSplit"` | `<cwd>/output/trainings/evaluations/classifiers/xgb-classifier/shuffle-split/` |
 
-Both names are passed through `slugify_class_name()` — `CamelCase` → `kebab-case`. This convention matches the directory structure produced by `ModelTrainer.train_and_evaluate()`.
+Both names are passed through `slugify_class_name()` — `CamelCase` → `kebab-case`. This convention matches the directory structure produced by `ModelTrainer.evaluate()`.
 
 Once created, inspect the model with:
 
@@ -120,6 +120,7 @@ Individual plot methods:
 | `plot_calibration()` | Predicted probability vs. actual fraction of positives |
 | `plot_prediction_distribution()` | KDE of predicted probabilities by true class |
 | `plot_shap_summary(max_display=20)` | SHAP beeswarm plot — requires `shap>=0.46` |
+| `plot_learning_curve(dpi=150)` | Train vs. validation score curves per scoring metric; requires `learning_curve_path` set at construction |
 
 ### Saving metrics to JSON
 
@@ -138,7 +139,7 @@ path = evaluator.save_metrics("results/xgb_42_metrics.json")
 
 ## MultiModelEvaluator — Aggregate Across All Seeds
 
-`MultiModelEvaluator` aggregates evaluation results across all seeds produced by `train_and_evaluate()`. It can work from a model registry CSV (enabling aggregate plots), from per-seed JSON metrics files (enabling aggregate statistics), or from both at once.
+`MultiModelEvaluator` aggregates evaluation results across all seeds produced by `evaluate()`. It can work from a model registry CSV (enabling aggregate plots), from per-seed JSON metrics files (enabling aggregate statistics), or from both at once.
 
 ### Creating an evaluator
 
@@ -147,7 +148,7 @@ Three construction modes are available:
 ```python
 from eruption_forecast import MultiModelEvaluator
 
-base = "output/trainings/evaluations/xgb-classifier/stratified-shuffle-split"
+base = "output/trainings/evaluations/classifiers/xgb-classifier/stratified-shuffle-split"
 trained_model_csv = f"{base}/trained_model_XGBClassifier-StratifiedShuffleSplit_rs-0_ts-500_top-20.csv"
 
 # Mode 1: registry CSV only — enables aggregate plots
@@ -178,7 +179,7 @@ evaluator = MultiModelEvaluator(
 
 ### Aggregate plots
 
-`plot_all()` runs all 10 aggregate plots at once and saves them to `{output_dir}/figures/`:
+`plot_all()` runs all 11 aggregate plots at once and saves them to `{output_dir}/figures/`:
 
 ```python
 figs = evaluator.plot_all(dpi=150, show_individual=True)
@@ -198,6 +199,7 @@ Individual plot methods (each accepts `save=True`, `filename=None`, `dpi=150`, a
 | `plot_shap_summary(max_display=20)` | Aggregate SHAP beeswarm showing feature contributions across seeds — requires `shap>=0.46` |
 | `plot_seed_stability(metric="f1_score")` | Violin plot of a chosen metric across seeds |
 | `plot_frequency_band_contribution()` | Feature counts per seismic frequency band |
+| `plot_learning_curve(dpi=150)` | Aggregate train vs. validation score curves across seeds; ±1 std band per metric |
 
 **Aggregation strategy per plot:**
 
