@@ -54,7 +54,7 @@ print(f"Created: {results['created']}, Skipped: {results['skipped']}, Failed: {r
 
 ### `plot_significant_features()`
 
-Horizontal bar chart of feature importance or p-values.
+Horizontal bar chart of feature scores. The score column is always `"score"` regardless of the feature selection method used (`"tsfresh"`, `"random_forest"`, or `"combined"`).
 
 ```python
 from eruption_forecast.plots.feature_plots import plot_significant_features
@@ -63,7 +63,7 @@ plot_significant_features(
     features="path/to/features.csv",  # or a DataFrame
     number_of_features=50,
     top_features=20,                   # Highlighted with darker colour
-    values_column="importance",        # or "p_values"
+    values_column="score",
     output_dir="output/figures",
     filename="feature_importance",
     dpi=150,
@@ -229,6 +229,15 @@ fig = evaluator.plot_shap_summary(max_display=20)
 # Aggregate SHAP beeswarm across seeds
 ev = MultiModelEvaluator(trained_model_csv="output/.../trained_model_registry.csv")
 fig = ev.plot_shap_summary(max_display=20)
+
+# Plot directly from a saved SHAP Explanation pickle
+from eruption_forecast.plots.shap_plots import plot_shap_from_file
+
+fig, explanation = plot_shap_from_file(
+    "output/.../shap_values.pkl",
+    max_display=20,
+    title="SHAP Summary",
+)
 ```
 
 > Requires `shap >= 0.46`.
@@ -384,7 +393,7 @@ from eruption_forecast.plots.feature_plots import (
     replot_significant_features,
     plot_frequency_band_contribution,
 )
-from eruption_forecast.plots.shap_plots import plot_shap_summary, plot_aggregate_shap_summary
+from eruption_forecast.plots.shap_plots import plot_shap_summary, plot_aggregate_shap_summary, plot_shap_from_file
 from eruption_forecast.plots import plot_classifier_comparison, plot_seed_stability
 from eruption_forecast.plots.evaluation_plots import (
     plot_learning_curve,
