@@ -18,18 +18,15 @@ from eruption_forecast import ForecastModel
 |-----------|------|---------|-------------|
 | `station` | `str` | — | Seismic station code (e.g. `"OJN"`) |
 | `channel` | `str` | — | Seismic channel code (e.g. `"EHZ"`) |
-| `start_date` | `str \| datetime` | — | Training period start (`YYYY-MM-DD`) |
-| `end_date` | `str \| datetime` | — | Training period end (`YYYY-MM-DD`) |
+| `network` | `str` | — | Seismic network code |
 | `window_size` | `int` | — | Duration (days) of each tremor window fed into tsfresh |
 | `volcano_id` | `str` | — | Identifier used in output filenames |
-| `network` | `str` | `"VG"` | Seismic network code |
-| `location` | `str` | `"00"` | Seismic location code |
+| `location` | `str \| None` | `None` | Seismic location code. `None` and `""` are both treated as an empty location code |
 | `output_dir` | `str \| None` | `None` | Base output directory (relative → resolved against `root_dir`) |
 | `root_dir` | `str \| None` | `None` | Anchor for path resolution. Defaults to `os.getcwd()` |
 | `overwrite` | `bool` | `False` | Re-run and overwrite existing output files |
 | `n_jobs` | `int` | `1` | Parallel workers propagated to all pipeline stages |
 | `verbose` | `bool` | `False` | Enable verbose logging |
-| `debug` | `bool` | `False` | Enable debug-level logging |
 
 ### Additional Methods
 
@@ -204,13 +201,8 @@ Returns a `ModelEvaluator` for the best-performing seed.
 ### `predict_proba()` — Forecast Mode
 
 ```python
-df_forecast = predictor.predict_proba(
-    tremor_data="path/to/tremor.csv",   # or pd.DataFrame
-    window_size=2,
-    window_step=12,
-    window_step_unit="hours",
-    plot=True,
-)
+df_forecast = predictor.predict_proba(tremor_data="path/to/tremor.csv", window_size=2, window_step=12,
+                                      window_step_unit="hours")
 ```
 
 ---
@@ -236,6 +228,7 @@ from eruption_forecast import ModelEvaluator
 | `selected_features` | `list[str] \| None` | `None` | Filter `X_test` to these columns before predicting |
 | `random_state` | `int \| None` | `None` | Seed for filename prefix |
 | `root_dir` | `str \| None` | `None` | Anchor for resolving relative `output_dir` |
+| `plot_shap` | `bool` | `False` | Enable SHAP plots in `plot_all()` |
 | `verbose` | `bool` | `False` | Emit progress log messages |
 
 ### Key Methods
@@ -245,7 +238,9 @@ from eruption_forecast import ModelEvaluator
 | `ModelEvaluator.from_files(model_path, X_test, y_test, ...)` | Load from disk |
 | `get_metrics()` | Returns dict with all metrics |
 | `summary()` | Prints formatted summary |
-| `plot_all()` | Generates all 7–8 evaluation plots |
+| `plot_all()` | Generates all evaluation plots (SHAP plots require `plot_shap=True`) |
+| `plot_shap_summary(max_display)` | SHAP beeswarm for the test set |
+| `plot_shap_waterfall(max_display)` | SHAP waterfall for the highest-probability sample |
 | `save_metrics(path=None)` | Saves metrics dict to JSON |
 | `optimize_threshold(criterion="f1")` | Returns optimal threshold and metrics at that threshold |
 
@@ -287,6 +282,7 @@ ev = MultiModelEvaluator(
 | `plot_threshold_analysis()` | `trained_model_csv` | Mean metrics vs threshold ± std |
 | `plot_feature_importance()` | `trained_model_csv` | Mean importance ± std error bars |
 | `plot_shap_summary()` | `trained_model_csv` | Aggregate SHAP beeswarm across seeds |
+| `plot_shap_waterfall()` | `trained_model_csv` | Mean SHAP waterfall for highest-prob sample |
 | `plot_seed_stability()` | `trained_model_csv` | Violin plot of a metric across seeds |
 | `plot_frequency_band_contribution()` | `trained_model_csv` | Feature counts per seismic band |
 | `get_aggregate_metrics()` | `metrics_dir` | DataFrame: metric × mean/std/min/max |

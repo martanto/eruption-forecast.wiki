@@ -49,8 +49,8 @@ src/eruption_forecast/
 │   ├── validation.py          # Centralised validation (dates, random state, columns, sampling)
 │   ├── pathutils.py           # Path resolution relative to root_dir
 │   └── formatting.py          # Text formatting
-└── decorators/          # Function decorators
-    └── notify.py              # Telegram notification decorator
+└── decorators/          # Function decorators and Telegram notify helper
+    └── notify.py              # Telegram notification decorator + direct send function
 ```
 
 ---
@@ -249,7 +249,11 @@ calculate = CalculateTremor(
 
 **`DynamicLabelBuilder`** (extends `LabelBuilder`) generates one window per eruption:
 - Each window spans `days_before_eruption` days ending on the eruption date
-- Handles overlapping eruptions: when a secondary eruption's `day_to_forecast` period falls inside another eruption's window, both positive regions are marked (a warning is logged)
+- Build proceeds in three phases:
+  1. **Initiate** — create one all-zero label DataFrame per eruption window
+  2. **Deduplicate** — concat all windows, drop duplicate datetimes from overlapping windows, sort by datetime
+  3. **Label** — iterate eruption dates and mark the `day_to_forecast` positive region on the unified frame
+- Overlapping windows are handled cleanly: duplicate datetimes are removed before labeling, so positive labels from multiple eruptions accumulate correctly in the shared frame
 - All per-eruption windows are concatenated into one DataFrame with globally unique IDs
 
 ```
@@ -278,35 +282,41 @@ LabelBuilder — one global window over the full date range
  │                                    (counted in dtf)      │
  │  → exactly day_to_forecast days ending on eruption day   │
 
-DynamicLabelBuilder — one window per eruption, overlaps handled
+DynamicLabelBuilder — three-phase build, overlapping windows deduped
 ─────────────────────────────────────────────────────────────────────
- Eruption A  (2025-03-20)        Eruption B  (2025-03-23)
- ┌───────────────────────────┐   ┌───────────────────────────┐
- │ days_before_eruption = 10 │   │ days_before_eruption = 10 │
- │                           │   │                           │
- │ 0  0  0  0  0  0  1  1  E │   │ 0  1  1  1  1  1  1  1  E │
- │                   ↑       │   │    ↑           ↑          │
- │                dtf start  │   │ overlap from  dtf start   │
- │                (Mar 18)   │   │ Eruption A    (Mar 20)    │
- └───────────────────────────┘   └───────────────────────────┘
-                                   ↑ secondary overlap → warning logged
-   dtf = days to forecast
-   E = eruption date (is_erupted = 1)
-   1 = positive label within day_to_forecast window
-   0 = negative label
+ Phase 1: initiate (all zeros)
+   Eruption A window           Eruption B window
+   [0 0 0 0 0 0 0 0 0 0]      [0 0 0 0 0 0 0 0 0 0]
+
+ Phase 2: concat + deduplicate datetimes
+   [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]  ← unified, sorted, no duplicates
+
+ Phase 3: mark positive labels per eruption
+   Eruption A (2025-03-20, dtf=2):  mark Mar 18–20 → 1
+   Eruption B (2025-03-23, dtf=2):  mark Mar 21–23 → 1
+   [0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1]
+                            ↑       ↑
+                         Erup A   Erup B
+
+   dtf = days_to_forecast
+   E   = eruption date (is_erupted = 1)
+   1   = positive label within day_to_forecast window
+   0   = negative label
 ```
 
 **Key classes:**
 - `LabelBuilder`: Creates labeled windows over a global date range (`label_builder.py`)
-- `DynamicLabelBuilder`: Per-eruption windows with overlap handling (`dynamic_label_builder.py`)
+- `DynamicLabelBuilder`: Per-eruption windows with three-phase build and overlap deduplication (`dynamic_label_builder.py`)
 - `LabelData`: Loads label CSV and parses parameters from filename (`label_data.py`)
 
 ### 3. Tremor Matrix Building (`src/eruption_forecast/features/`)
 
 **`TremorMatrixBuilder`** slices tremor time-series into windows aligned with labels:
 - Takes tremor DataFrame and label DataFrame as input
-- Validates sample counts per window
+- Validates sample counts per window; start/end dates are derived from the label date range (clamped to available tremor data) inside `validate()`
 - Concatenates all windows into a unified matrix with `id`, `datetime`, and tremor columns
+- Default output directory: `output/tremor/matrix`
+- Per-method matrices saved to `per_method/` subdirectory with date-stamped filenames when `save_tremor_matrix_per_method=True`
 
 ### 4. Feature Extraction (`src/eruption_forecast/features/`)
 
@@ -338,10 +348,11 @@ DynamicLabelBuilder — one window per eruption, overlaps handled
   - `n_jobs`: outer seed workers; `grid_search_n_jobs`: inner `GridSearchCV`/`FeatureSelector` workers
 - `ClassifierModel`: Manages classifier instances and hyperparameter grids (`classifier_model.py`)
 - `ModelEvaluator`: Computes metrics and plots for a fitted model (`model_evaluator.py`)
-  - Methods: `get_metrics()`, `summary()`, `plot_all()`, `from_files()`
+  - Methods: `get_metrics()`, `summary()`, `plot_all()`, `from_files()`, `plot_shap_summary()`, `plot_shap_waterfall()`
   - `cv_name` parameter (default `"cv"`): slugified into the default output path `output/trainings/evaluations/classifiers/{clf-slug}/{cv-slug}/` when `output_dir` is `None`
+  - `plot_shap=True` required to enable SHAP plots in `plot_all()`
 - `MultiModelEvaluator`: Aggregate evaluation across all seeds (`multi_model_evaluator.py`)
-  - Methods: `plot_all()`, `plot_roc()`, `get_aggregate_metrics()`, `save_aggregate_metrics()`
+  - Methods: `plot_all()`, `plot_roc()`, `plot_shap_summary()`, `plot_shap_waterfall()`, `get_aggregate_metrics()`, `save_aggregate_metrics()`
 - `ModelPredictor`: Runs forecast inference (`model_predictor.py`)
   - `predict_proba()`: Unlabelled forecasting with per-classifier + consensus output
 - `PipelineConfig`: Serialisable pipeline configuration (`src/eruption_forecast/config/pipeline_config.py`)
@@ -400,7 +411,7 @@ DynamicLabelBuilder — one window per eruption, overlaps handled
 │  │                          │    │                                │    │                        │   │
 │  │  .get_metrics()          │    │  .get_aggregate_metrics()      │    │  .get_ranking_table()  │   │
 │  │  .summary()              │    │  .save_aggregate_metrics()     │    │  .save_ranking_table() │   │
-│  │  .plot_all()   (8 plots) │    │  .plot_all()    (10 plots)     │    │  .plot_all()           │   │
+│  │  .plot_all()   (9 plots) │    │  .plot_all()    (11 plots)     │    │  .plot_all()           │   │
 │  │  .from_files()           │    │  ───────────────────────────   │    │  ────────────────────  │   │
 │  │  ─────────────────────── │    │  reads: metrics/*.json         │    │  wraps N instances of  │   │
 │  │  inputs:                 │    │         registry.csv           │    │  MultiModelEvaluator   │   │

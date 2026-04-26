@@ -2,7 +2,12 @@
 
 ## notify — Telegram Notifications
 
-The `notify` decorator sends a structured Telegram message when a decorated function completes (success) or raises an exception (error). Useful for long-running steps like multi-seed training.
+The package provides two Telegram notification APIs:
+
+- `notify`: decorator for function success/error notifications.
+- `send_telegram_notification`: direct function call for one-off messages (with optional file attachments).
+
+Both are useful for long-running steps like multi-seed training.
 
 ### Setup
 
@@ -19,7 +24,7 @@ Credentials are loaded automatically from `.env` via `python-dotenv`.
 ### Basic Usage
 
 ```python
-from eruption_forecast.decorators import notify
+from eruption_forecast.decorators import notify, send_telegram_notification
 
 # Credentials read from .env automatically
 @notify(name="Training Run")
@@ -30,6 +35,13 @@ def train_model():
 @notify(bot_token="TOKEN", chat_id="CHAT_ID", name="Training Run")
 def train_model():
     ...
+
+# Direct function-style call (no decorator)
+send_telegram_notification(
+    message="Training run finished successfully.",
+    files=["output/forecast.png", "output/metrics.csv"],
+    file_caption="Training artifacts",
+)
 ```
 
 ### Message Format
@@ -208,8 +220,7 @@ from eruption_forecast.config import (
 
 config = PipelineConfig(
     model=ModelConfig(
-        station="OJN", channel="EHZ",
-        start_date="2025-03-16", end_date="2025-03-22",
+        station="OJN", channel="EHZ", network="VG", location="00",
         window_size=1, volcano_id="MERAPI", n_jobs=4,
     ),
     calculate=CalculateConfig(source="sds", sds_dir="D:/Data/OJN"),
@@ -220,7 +231,7 @@ config = PipelineConfig(
     extract_features=ExtractFeaturesConfig(
         select_tremor_columns=["rsam_f2", "rsam_f3"],
     ),
-    train=TrainConfig(classifier="xgb", cv_strategy="stratified", total_seed=500),
+    train=TrainConfig(classifiers=["xgb"], cv_strategy="stratified", total_seed=500),
     forecast=ForecastConfig(
         start_date="2025-03-23", end_date="2025-03-30",
         window_step=12, window_step_unit="hours",
