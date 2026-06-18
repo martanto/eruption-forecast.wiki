@@ -6,7 +6,8 @@ A Python package for volcanic eruption forecasting from continuous seismic tremo
 
 ## ⚠️ Research Use Only
 
-`eruption-forecast` produces **probabilistic** eruption likelihoods, not deterministic warnings. It is a research tool and must not be used as the sole basis for public safety decisions. Always consult qualified volcanologists and official observatory bulletins.
+`eruption-forecast` produces **probabilistic** eruption likelihoods, not deterministic warnings. 
+It is a research tool and must not be used as the sole basis for public safety decisions. Always consult qualified volcanologists and official observatory bulletins.
 
 ---
 
@@ -21,6 +22,7 @@ A Python package for volcanic eruption forecasting from continuous seismic tremo
 | 5a | [Training Workflow](Training-Workflow) | `TrainingModel`, classifiers, CV, imbalance, parallelism |
 | 5b | [Prediction Workflow](Prediction-Workflow) | `PredictionModel`, forecast outputs, consensus |
 | 5c | [Evaluation Workflow](Evaluation-Workflow) | `EvaluationModel`, `MetricsEnsemble`, `ClassifierComparator` |
+| 5d | [Explanation Workflow](Explanation-Workflow) | `ExplanationModel`, `ExplainerEnsemble`, per-seed SHAP |
 | 6 | [Visualization](Visualization) | Plot catalog + output paths |
 | 7 | [Configuration](Configuration) | `ForecastConfig`, YAML save/replay, Telegram, logging |
 | 8 | [Output Structure](Output-Structure) | Full directory tree + slug conventions |
@@ -50,10 +52,19 @@ A Python package for volcanic eruption forecasting from continuous seismic tremo
               ┌────────┴────────┐
               ▼                 ▼
    ┌───────────────────┐  ┌──────────────────────┐
-   │  PredictionModel  │  │   EvaluationModel    │  per-seed metrics JSON
-   │  forecast grid →  │  │  MetricsEnsemble +   │  aggregate CSV + plots
-   │  probabilities    │  │  ClassifierComparator│
-   └───────────────────┘  └──────────────────────┘
+   │  PredictionModel  │  │   EvaluationModel    │  (n_samples × n_seeds)
+   │  forecast grid →  │  │  MetricsEnsemble +   │  y_proba / y_pred CSVs
+   │  probabilities    │  │  ClassifierComparator│  aggregate plots
+   └─────────┬─────────┘  └──────────┬───────────┘
+             │                       │
+             └───────────┬───────────┘
+                         ▼
+            ┌───────────────────────────┐
+            │     ExplanationModel      │  per-classifier SHAP
+            │  ExplainerEnsemble →      │  TreeExplainer-only
+            │  per-seed bar/beeswarm +  │  (rf, lite-rf, gb, xgb)
+            │  per-eruption waterfall   │
+            └───────────────────────────┘
 ```
 
 The high-level `ForecastModel` class chains every stage with a fluent API:
@@ -74,6 +85,7 @@ from eruption_forecast import ForecastModel
              window_step=10, window_step_unit="minutes",
              plot_threshold=0.7)
     .evaluate(model="prediction")
+    .explain(model="prediction", plot_per_seed=True)
 )
 ```
 
@@ -86,8 +98,8 @@ eruption-forecast/
 ├── src/eruption_forecast/      Package source (64 .py files)
 ├── wiki/                       This wiki (Markdown sources)
 ├── tests/                      Unit tests
-├── main.py                     Research Workflow — single train + predict
-├── scenarios.py                Scenarios Workflow — loop over date-split scenarios
+├── main.py                     Research Workflow - single train + predict
+├── scenarios.py                Scenarios Workflow - loop over date-split scenarios
 ├── config.example.yaml         Annotated ForecastConfig template
 ├── CLAUDE.md                   Project rules and architecture cheatsheet
 └── WIKI.md                     Local wiki-rewrite progress tracker
@@ -98,6 +110,6 @@ eruption-forecast/
 ## Key Links
 
 - [README](https://github.com/martanto/eruption-forecast/blob/master/README.md)
-- [`main.py` — Research Workflow](https://github.com/martanto/eruption-forecast/blob/master/main.py)
-- [`scenarios.py` — Scenarios Workflow](https://github.com/martanto/eruption-forecast/blob/master/scenarios.py)
-- [`config.example.yaml` — config template](https://github.com/martanto/eruption-forecast/blob/master/config.example.yaml)
+- [`main.py` - Research Workflow](https://github.com/martanto/eruption-forecast/blob/master/main.py)
+- [`scenarios.py` - Scenarios Workflow](https://github.com/martanto/eruption-forecast/blob/master/scenarios.py)
+- [`config.example.yaml` - config template](https://github.com/martanto/eruption-forecast/blob/master/config.example.yaml)
