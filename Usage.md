@@ -48,8 +48,8 @@ That's the whole pipeline. The four stages - `calculate → train → predict �
 | Stage | What it does | Key output (under `{station_dir}/`) |
 |-------|--------------|-------------------------------------|
 | `calculate()` | Reads SDS/FDSN waveforms, computes RSAM / DSAR / entropy per band | `tremor/{nslc}_{start}_{end}.csv` |
-| `train()` | Builds labels → extracts tsfresh features → fits one `SeedEnsemble` per classifier into a `ClassifierEnsemble` | `training/...` + `cache/TrainingModel/` |
-| `predict()` | Re-extracts features over the forecast grid → runs ensemble inference | `prediction/...` + `cache/PredictionModel/` |
+| `train()` | Builds labels → extracts tsfresh features → fits one `SeedEnsemble` per classifier into a `ClassifierEnsemble` | `training/...` (cache pickle: `training/{hash}.TrainingModel.pkl`) |
+| `predict()` | Re-extracts features over the forecast grid → runs ensemble inference | `prediction/...` (cache pickle: `prediction/{hash}.PredictionModel.pkl`) |
 | `evaluate()` | Re-uses the in-session `TrainingModel` or `PredictionModel` for per-seed metrics + aggregate plots | `evaluation/{training\|prediction}/...` |
 
 All paths root at `{output_dir}/{nslc}/`, where `nslc = "{network}.{station}.{location}.{channel}"` - see [Output Structure](Output-Structure) for the full tree.
@@ -89,7 +89,7 @@ def main(sds_dir: str, n_jobs: int = 2):
         interpolate=True,            # fill miniSEED gaps linearly
         plot_daily=True,             # save per-day tremor PNG
         save_plot=True,
-        overwrite_plot=True,
+        plot_overwrite=True,
         overwrite=False,             # skip days already on disk
         n_jobs=n_jobs,
     )
@@ -223,6 +223,22 @@ fm.TrainingModel.save()        # → {station_dir}/TrainingModel_{basename}.pkl
 fm.PredictionModel.save()      # → {station_dir}/PredictionModel_{basename}.pkl
 fm.EvaluationModel.save()      # → {station_dir}/EvaluationModel_{basename}.pkl
 ```
+
+### Per-stage config snapshots
+
+Each stage model also auto-saves its own `*.config.yaml` at the end of its main 
+run method, so a standalone run leaves a YAML snapshot next to its artefacts 
+without any extra wiring:
+
+```
+{station_dir}/training/training.config.yaml         # auto at end of fit()
+{station_dir}/prediction/prediction.config.yaml     # auto at end of forecast()
+{station_dir}/evaluation/{kind}/evaluation.config.yaml  # auto at end of evaluate()
+{station_dir}/explanation/{kind}/explanation.config.yaml # auto at end of explain()
+```
+
+Call `tm.save_config(path=..., fmt="json")` etc. manually for a custom path or 
+JSON output. See [Configuration](Configuration#per-stage-configs-standalone).
 
 ### Standalone evaluation from a saved `.pkl`
 

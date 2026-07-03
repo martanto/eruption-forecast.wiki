@@ -22,12 +22,13 @@ Every pipeline run writes under a single station directory:
 │   └── {nslc}_{start}_{end}.csv                              # Merged tremor CSV (DateTime index)
 │
 ├── training/                                                 # TrainingModel
+│   ├── training.config.yaml                                  # tm.save_config() — auto-written at end of fit()
 │   ├── features/{cv-slug}/
-│   │   ├── features-matrix_{basename}.csv                    # Full tsfresh feature matrix
+│   │   ├── features-matrix_{basename}.parquet                # Full tsfresh feature matrix (Snappy Parquet)
 │   │   ├── features-label_{basename}.csv                     # Aligned binary labels
 │   │   ├── seed/{seed:05d}.csv                               # Top-N features per seed
 │   │   ├── seed/figures/{seed:05d}.png                       # Per-seed importance plots (plot_features=True)
-│   │   ├── resampled/{seed:05d}.csv                          # Resampled training set per seed
+│   │   ├── resampled/{seed:05d}.csv                          # Per-seed (id + is_erupted) — features recovered via features_df.loc[ids]
 │   │   ├── top_{N}_features.csv                              # Aggregated top-N across all seeds
 │   │   └── top_{N}_features.png                              # Aggregated importance plot
 │   │
@@ -40,14 +41,16 @@ Every pipeline run writes under a single station directory:
 │           └── SeedEnsemble_{suffix}.pkl                     # Single-classifier SeedEnsemble
 │
 ├── prediction/                                               # PredictionModel
+│   ├── prediction.config.yaml                                # pm.save_config() — auto-written at end of forecast()
 │   ├── features/
 │   │   ├── features-label_{basename}_step-{N}-{unit}.csv     # Forecast window grid
-│   │   └── features-matrix_*.csv                             # tsfresh matrix for the grid
+│   │   └── features-matrix_*.parquet                         # tsfresh matrix for the grid (Snappy Parquet)
 │   ├── results/{clf-slug}/{seed:05d}.csv                     # Per-seed probability (save_seed_result=True)
 │   └── figures/forecast_{basename}.{png,pdf}                 # Forecast plot
 │
 ├── evaluation/                                               # EvaluationModel
 │   ├── training/                                             # When model.kind == "training"
+│   │   ├── evaluation.config.yaml                            # em.save_config() — auto-written at end of evaluate()
 │   │   ├── classifiers/{ClassifierName}/
 │   │   │   ├── predictions/
 │   │   │   │   ├── y_proba.csv                               # (n_samples, n_seeds) matrix
@@ -60,32 +63,38 @@ Every pipeline run writes under a single station directory:
 │   │   │   └── figures/
 │   │   └── MetricsEnsemble.pkl                               # Optional, via me.save()
 │   └── prediction/                                           # When model.kind == "prediction"
+│       ├── evaluation.config.yaml                            # em.save_config() — auto-written at end of evaluate()
 │       ├── labels/y_true.csv                                 # Built by EvaluationModel.build_label()
 │       └── classifiers/{ClassifierName}/…                    # Same shape as training/
 │
 ├── explanation/                                              # ExplanationModel
 │   ├── training/                                             # When upstream model.kind == "training"
+│   │   ├── explanation.config.yaml                           # xm.save_config() — auto-written at end of explain()
 │   │   ├── classifiers/{ClassifierName}/
 │   │   │   ├── ClassifierExplanation_{ClassifierName}.pkl    # Bundled SHAP payload
 │   │   │   ├── shap_values/{seed:05d}.pkl                    # Per-seed shap.Explanation (save_per_seed=True)
 │   │   │   └── figures/
 │   │   │       ├── bar/{seed:05d}.png                        # plot_per_seed=True
-│   │   │       └── beeswarm/{seed:05d}.png                   # plot_per_seed=True
+│   │   │       ├── beeswarm/{seed:05d}.png                   # plot_per_seed=True
+│   │   │       └── aggregate/                                # plot_aggregate=True
+│   │   │           ├── bar.{png,csv}                         # frequency-weighted importance
+│   │   │           └── beeswarm.{png,csv}                    # NaN-padded union beeswarm
 │   │   └── eruptions/{YYYY-MM-DD}/                           # Per-eruption waterfall sibling
 │   │       └── {ClassifierName}_{datetime}_seed={i}_index={j}.png
 │   └── prediction/                                           # When upstream model.kind == "prediction"
+│       ├── explanation.config.yaml                           # xm.save_config() — auto-written at end of explain()
 │       └── (identical sub-tree)
 │
-├── cache/                                                    # CacheModel
-│   ├── TrainingModel/{hash}.pkl                              # Cached fitted TrainingModel
-│   ├── TrainingModel/{hash}.params.json                      # Sidecar identity dump
-│   ├── PredictionModel/{hash}.pkl                            # Cached PredictionModel
-│   ├── PredictionModel/{hash}.params.json
-│   ├── ExplanationModel/{hash}.pkl                           # Cached ExplanationModel
-│   └── ExplanationModel/{hash}.params.json
+│   # Cache pickles for the three cache-using stages live next to each
+│   # stage's other outputs — no separate cache/ subtree:
+│   #   training/{hash}.TrainingModel.pkl                     # Cached fitted TrainingModel
+│   #   training/{hash}.TrainingModel.params.json             # Sidecar identity dump
+│   #   prediction/{hash}.PredictionModel.pkl                 # Cached PredictionModel
+│   #   prediction/{hash}.PredictionModel.params.json
+│   #   explanation/{kind}/{hash}.ExplanationModel.pkl        # Cached ExplanationModel
+│   #   explanation/{kind}/{hash}.ExplanationModel.params.json
 │
 ├── forecast.config.yaml                                      # fm.save_config()
-├── training.config.yaml                                      # tm.save_config()  (standalone)
 ├── forecast-results_{basename}.csv               # PredictionModel.forecast() top-level dump
 ├── TrainingModel_{basename}.pkl                              # Optional, via fm.TrainingModel.save()
 ├── PredictionModel_{basename}.pkl                            # Optional, via fm.PredictionModel.save()
@@ -170,19 +179,20 @@ Per-seed model files inside `classifiers/{clf}/{cv}/models/` are zero-padded:
 
 ## Cache Layout
 
-`CacheModel` writes content-addressed artefacts under `{station_dir}/cache/{ClassName}/`:
+`BaseModel.save(identity)` writes content-addressed artefacts directly into each stage's own directory — no central `cache/` subtree:
 
 ```
-cache/
-├── TrainingModel/
-│   ├── 3b7a98e6...c2.pkl              # joblib-pickled fitted TrainingModel
-│   └── 3b7a98e6...c2.params.json      # canonical identity dict (diff-friendly)
-├── PredictionModel/
-│   ├── 9c12d04f...88.pkl
-│   └── 9c12d04f...88.params.json
-└── ExplanationModel/
-    ├── 4e6f2a31...77.pkl              # joblib-pickled ExplanationModel
-    └── 4e6f2a31...77.params.json
+training/
+├── 3b7a98e6...c2.TrainingModel.pkl                 # joblib-pickled fitted TrainingModel
+└── 3b7a98e6...c2.TrainingModel.params.json         # canonical identity dict (diff-friendly)
+
+prediction/
+├── 9c12d04f...88.PredictionModel.pkl
+└── 9c12d04f...88.PredictionModel.params.json
+
+explanation/{training|prediction}/
+├── 4e6f2a31...77.ExplanationModel.pkl              # joblib-pickled ExplanationModel
+└── 4e6f2a31...77.ExplanationModel.params.json
 ```
 
 The `.params.json` is what was hashed to produce the filename. When `use_cache=True` 
@@ -229,7 +239,7 @@ tremor - only the train/predict/evaluate legs are repeated.
 |------------------------|-----------|
 | The merged tremor CSV | `tremor/{nslc}_{start}_{end}.csv` |
 | Per-day tremor plots | `tremor/figures/` |
-| The features tsfresh extracted | `training/features/{cv}/features-matrix_*.csv` |
+| The features tsfresh extracted | `training/features/{cv}/features-matrix_*.parquet` |
 | Per-seed feature picks | `training/features/{cv}/seed/{seed:05d}.csv` |
 | The aggregated top-N features | `training/features/{cv}/top_{N}_features.csv` |
 | Individual trained models | `training/classifiers/{clf}/{cv}/models/{seed:05d}.pkl` |
@@ -247,6 +257,11 @@ tremor - only the train/predict/evaluate legs are repeated.
 | Bundled SHAP per classifier | `explanation/{kind}/classifiers/{Clf}/ClassifierExplanation_{Clf}.pkl` |
 | Per-seed SHAP explanations | `explanation/{kind}/classifiers/{Clf}/shap_values/{seed:05d}.pkl` |
 | Per-seed bar / beeswarm plots | `explanation/{kind}/classifiers/{Clf}/figures/{bar,beeswarm}/{seed:05d}.png` |
+| Aggregate SHAP bar / beeswarm + sidecar CSV | `explanation/{kind}/classifiers/{Clf}/figures/aggregate/{bar,beeswarm}.{png,csv}` |
 | Per-eruption waterfall plots | `explanation/{kind}/eruptions/{YYYY-MM-DD}/{Clf}_*.png` |
 | Cache identity (diff-friendly) | `cache/{Stage}/{hash}.params.json` |
 | Replayable pipeline config | `forecast.config.yaml` |
+| Standalone training config | `training/training.config.yaml` |
+| Standalone prediction config | `prediction/prediction.config.yaml` |
+| Standalone evaluation config | `evaluation/{kind}/evaluation.config.yaml` |
+| Standalone explanation config | `explanation/{kind}/explanation.config.yaml` |

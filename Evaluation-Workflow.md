@@ -143,7 +143,7 @@ plot names come from `evaluation_plots.AGGREGATE_PLOT_DISPATCHER` and
 
 ## Cache Semantics
 
-`EvaluationModel` does **not** mix in `CacheModel` — it has no parameter cache. Re-runs are gated by `MetricsEnsemble.compute()`'s in-memory idempotency fast-path: once `self.y_probas` is populated, repeated `compute()` calls short-circuit immediately. `overwrite` only controls plot regeneration — passing `overwrite=False` keeps existing `figures/.../{plot}.png` files in place. The on-disk `predictions/{y_proba,y_pred}.csv` matrices themselves are the persistent layer; deleting them forces the next `compute()` to refit from scratch.
+`EvaluationModel` does **not** override `build_identity` and so does not participate in the `BaseModel` cache layer — it has no parameter cache. Re-runs are gated by `MetricsEnsemble.compute()`'s in-memory idempotency fast-path: once `self.y_probas` is populated, repeated `compute()` calls short-circuit immediately. `overwrite` only controls plot regeneration — passing `overwrite=False` keeps existing `figures/.../{plot}.png` files in place. The on-disk `predictions/{y_proba,y_pred}.csv` matrices themselves are the persistent layer; deleting them forces the next `compute()` to refit from scratch.
 
 ---
 
@@ -186,13 +186,29 @@ print(rf_metrics["recall"].describe())
 ranking = em.compare(metrics="balanced_accuracy").get_ranking(metric="balanced_accuracy")
 ```
 
+### Persist the evaluation config
+
+```python
+em.save_config()   # → {evaluation_dir}/evaluation.config.yaml
+```
+
+`evaluate()` already auto-calls `save_config()` once `self.metrics` is set, so 
+a standalone evaluation always leaves a YAML snapshot at 
+`{output_dir}/evaluation/{training|prediction}/evaluation.config.yaml`. The 
+path is already mode-namespaced, so a training-reuse and a prediction-reuse 
+run sharing the same `output_dir` never collide. The upstream `model` 
+parameter is intentionally omitted from the config (live model instances are 
+not serializable); the captured fields are `eruption_dates`, `overwrite`, 
+`output_dir`, `root_dir`, `n_jobs`, and `verbose`. 
+See [Configuration](Configuration#per-stage-configs-standalone).
+
 ---
 
 ## ASCII Quick Reference
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│             EvaluationModel  (no CacheModel mix-in)             │
+│             EvaluationModel  (no cache participation)           │
 │                                                                 │
 │   ┌──────────────────────────────────────────┐                  │
 │   │ MetricsEnsemble.compute()                │                  │
