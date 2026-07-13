@@ -126,6 +126,10 @@ predict:
   save_seed_result: true
   plot_threshold: 0.7
   plot_pdf: true
+  use_features_from: all      # "all" | "files" | "training" — see Prediction-Workflow
+  features_matrix_path: null  # only honoured when use_features_from="files"
+  label_features_csv: null    # only honoured when use_features_from="files"
+  enable_segments_plot: false
   use_cache: false
 
 evaluate:
@@ -233,7 +237,7 @@ field is added, renamed, or has its default changed, the example YAML is updated
 
 ## Telegram Notifications
 
-`eruption_forecast.decorators` exposes two complementary primitives.
+`eruption_forecast` exposes three complementary primitives.
 
 ### `notify` decorator
 
@@ -248,23 +252,47 @@ def main():
     fm = ForecastModel(...)
     fm.calculate(...).train(...).predict(...).evaluate(...)
 
-main()    # Telegram chat receives start, finish, and error messages
+main()    # Telegram chat receives success (or error) messages
 ```
 
-### `send_telegram_notification(...)` helper
+Message body is MarkdownV2 and includes hostname, task label, timestamp, elapsed time, and — on error — the exception type and stringified body.
 
-Used by `scenarios.py` to ship the per-scenario forecast plot:
+### `timer` decorator
+
+Logs the wrapped function's elapsed wall-clock time through `loguru`. Passing `send_to="telegram"` also mirrors the message to Telegram:
 
 ```python
-from eruption_forecast import send_telegram_notification
+from eruption_forecast import timer
 
-send_telegram_notification(
-    message=f"{name}: {description}",
-    files=[fm.PredictionModel.forecast_plot_path],
-    file_caption=f"{name}: {description}",
-    send_as_document=True,        # preserves DPI - Telegram does not re-encode
+@timer("Run Forecasting", send_to="telegram")
+def main(): ...
+```
+
+### `TelegramNotification` client
+
+Used by `scenarios.py` to ship the per-scenario forecast plot. Every send method returns `self` so calls can be chained:
+
+```python
+from eruption_forecast import TelegramNotification
+
+tn = TelegramNotification(verbose=False)
+(
+    tn.send_message(message=f"{name}: {description}")
+      .send_document(
+          file=fm.PredictionModel.forecast_plot_path,
+          caption=f"{name}: {description}",
+      )
 )
 ```
+
+Additional endpoints on the same class:
+
+| Method | Purpose |
+|--------|---------|
+| `send_message(message, timeout=3.0)` | MarkdownV2 text via `sendMessage` |
+| `send_document(file, timeout=30.0, **kwargs)` | Single file via `sendDocument` — preserves DPI (no re-encoding) |
+| `send_photo(file, timeout=30.0, **kwargs)` | Single image via `sendPhoto` — non-photo suffixes fall back to `send_document` |
+| `send_media_group(files, kind="photo"\|"document", caption=None, timeout=30.0, disable_notification=False)` | 2–10 items per album; larger inputs are auto-chunked; caption attaches to the first item of the first album only |
 
 ### Credentials (`.env`)
 
@@ -276,7 +304,7 @@ TELEGRAM_CHAT_ID=your_chat_id_here
 - Bot token from [@BotFather](https://t.me/BotFather)
 - Chat ID from [@userinfobot](https://t.me/userinfobot)
 
-Both primitives degrade gracefully when the env vars are absent - they emit a warning and skip the network call instead of raising.
+Credentials can also be passed explicitly to `TelegramNotification(token=..., chat_id=...)`. Every primitive degrades gracefully when the env vars are absent — a warning is logged and the network call is skipped instead of raising.
 
 ---
 
@@ -290,6 +318,8 @@ The package wraps [`loguru`](https://github.com/Delgan/loguru) behind `eruption_
 | `disable_logging()` | Remove every active loguru handler - no console, no file |
 | `set_log_level(level)` | Change the console handler level (`"DEBUG"` / `"INFO"` / `"WARNING"` / `"ERROR"` / `"CRITICAL"`) |
 | `set_log_directory(dir)` | Move the log file to a new directory - created if missing |
+| `register_error_category(name, level, retention)` | Register a per-category log file `{name}_YYYY-MM-DD.log` |
+| `get_category_logger(category)` | Return `logger.bind(category=category)` so records are routed to the category file |
 
 ```python
 from eruption_forecast import enable_logging, disable_logging
@@ -303,7 +333,28 @@ fm.calculate(...)             # silent - useful during tests
 enable_logging()              # restore handlers
 ```
 
-`enable_logging`, `disable_logging`, `notify`, and `send_telegram_notification` are exported from the package root.
+### Per-category error log files
+
+`forecast_YYYY-MM-DD.log` (`DEBUG`+, 30-day retention) and `errors_YYYY-MM-DD.log` (`ERROR`+, 90-day retention) receive every uncategorised record. Records emitted via `logger.bind(category=X)` — or the `get_category_logger("X")` helper — are routed to a dedicated file `{X}_YYYY-MM-DD.log` and excluded from the general/error logs *when `X` is registered*. Records for unregistered categories fall through the exclusion filter and land in the general log, so a category must be registered via `register_error_category(...)` before its dedicated sink exists.
+
+All file sinks rotate daily at 00:00, compress rotated files to ZIP, and use `enqueue=True` so writes are safe from `joblib` worker processes. Setting the `DISABLE_LOGGING=1` environment variable before import skips handler registration entirely — child processes inherit this so silenced parents produce silent workers.
+
+The `telegram` category ships pre-registered — every warning raised by `TelegramNotification` (missing credentials, HTTP non-2xx, network exceptions, unsupported photo suffix) lands in `logs/telegram_YYYY-MM-DD.log` instead of `logs/forecast_YYYY-MM-DD.log`. Verbose `INFO` traces are left in the general log by design so normal delivery flow remains visible there.
+
+```python
+from eruption_forecast.logger import get_category_logger, register_error_category
+
+# Optional: register another category before use.
+register_error_category("data_source", level="WARNING", retention="30 days")
+
+# Emit records that get routed to the dedicated file.
+get_category_logger("data_source").warning("FDSN client timed out")
+
+# Re-registering is idempotent - no duplicate sinks are installed.
+register_error_category("telegram", level="ERROR")   # bump the level
+```
+
+`enable_logging`, `disable_logging`, `notify`, `timer`, and `TelegramNotification` are exported from the package root.
 
 ---
 

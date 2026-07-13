@@ -19,7 +19,8 @@ from eruption_forecast import (
     enable_logging,
     disable_logging,
     notify,
-    send_telegram_notification,
+    timer,
+    TelegramNotification,
 )
 from eruption_forecast.ensemble import SeedEnsemble, ClassifierEnsemble
 from eruption_forecast.ensemble.base_ensemble import BaseEnsemble
@@ -146,6 +147,10 @@ fm.predict(
     plot_threshold: float = 0.5,
     plot_title: str | None = None,
     plot_pdf: bool = True,
+    use_features_from: Literal["all", "files", "training"] = "all",
+    features_matrix_path: str | None = None,
+    label_features_csv: str | None = None,
+    enable_segments_plot: bool = False,
     output_dir: str | None = None,
     overwrite: bool | None = None,
     n_jobs: int | None = None,
@@ -156,6 +161,16 @@ fm.predict(
 ```
 
 Requires `train()` first. `**plot_kwargs` is forwarded to `plot_forecast` (see [Visualization](Visualization#forecast--plot_forecast) for keys) and is **not** captured in `ForecastConfig` because matplotlib objects do not round-trip through YAML. Sets `self.PredictionModel`, `self.results`.
+
+`use_features_from` switches feature scoping between three modes — see [Prediction Workflow → Feature Scoping](Prediction-Workflow#feature-scoping-via-use_features_from) for the full mode table:
+
+| Mode | Behaviour | Path kwargs |
+|------|-----------|-------------|
+| `"all"` (default) | Extract every tsfresh feature (`select_features=None`) | Ignored |
+| `"files"` | Skip tsfresh and load `features_matrix_path` + `label_features_csv` via `PredictionModel.load_features(...)`. Both paths are required and must exist (raises `ValueError` / `FileNotFoundError` otherwise). `use_cache` is forced to `False` because `load_features()` bypasses the extract-features kwargs the cache identity depends on. | Both required |
+| `"training"` | Narrow tsfresh to the union of features any seed picked during `train()` — pulled from `self.TrainingModel.features_selected_df.index`; falls back to `None` when the frame is empty. | Ignored |
+
+`enable_segments_plot=True` forwards the training and prediction date ranges to `plot_forecast` so it renders the top Training → Gap → Prediction segment strip above the forecast panels. When the prediction start is on or before the training end, the strip helper snaps the prediction start forward to `training_end + 1 day` and logs a warning; when `False` (default) the strip is omitted.
 
 ### `evaluate(...)`
 
@@ -910,33 +925,71 @@ LabelData.from_csv(path: str) -> LabelData
 
 ```python
 from eruption_forecast import enable_logging, disable_logging
-from eruption_forecast.logger import set_log_level, set_log_directory
+from eruption_forecast.logger import (
+    get_category_logger,
+    register_error_category,
+    set_log_directory,
+    set_log_level,
+)
 
 enable_logging()              # restore console + file handlers
 disable_logging()             # remove every loguru handler
 set_log_level(level: str)     # "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL"
 set_log_directory(dir: str)   # move the log file to a new directory (created if absent)
+
+# Per-category error log files.
+register_error_category(
+    name: str,
+    level: str = "WARNING",
+    retention: str = "90 days",
+) -> None                     # create/update logs/{name}_YYYY-MM-DD.log
+get_category_logger(category: str)   # returns logger.bind(category=category)
 ```
+
+The default installation registers a `"telegram"` category so warnings from
+`TelegramNotification` land in `logs/telegram_YYYY-MM-DD.log` and are excluded
+from `forecast_*.log` / `errors_*.log`. Re-registering an existing category is
+idempotent — no duplicate sinks are created.
 
 ---
 
 ## Telegram helpers
 
 ```python
-from eruption_forecast import notify, send_telegram_notification
+from eruption_forecast import notify, timer, TelegramNotification
 
-@notify(label: str)
+@notify(
+    task: str,
+    message: str | None = None,
+    to: Literal["telegram", "email"] = "telegram",
+    on_success: bool = True,
+    on_error: bool = True,
+    timeout: float = 3.0,
+    verbose: bool = False,
+)
 def my_func(): ...
 
-send_telegram_notification(
-    message: str,
-    files: list[str] | None = None,
-    file_caption: str | None = None,
-    send_as_document: bool = False,
+@timer(name: str | None = None, send_to: Literal["telegram"] | None = None)
+def my_func(): ...
+
+tn = TelegramNotification(
+    token: str | None = None,
+    chat_id: str | int | None = None,
+    verbose: bool = False,
 )
+tn.send_message(message: str, timeout: float = 3.0) -> Self
+tn.send_document(file: str, timeout: float = 30.0, **kwargs) -> Self
+tn.send_photo(file: str, timeout: float = 30.0, **kwargs) -> Self
+tn.send_media_group(
+    files: str | list[str],
+    kind: Literal["photo", "document"] = "photo",
+    caption: str | None = None,
+    timeout: float = 30.0,
+    disable_notification: bool = False,
+) -> Self
 ```
 
-Credentials are read from environment (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`). Both helpers degrade gracefully when the env vars are absent - they emit a warning and skip the network call instead of raising.
+Credentials are read from constructor arguments or the `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` environment variables (`.env` supported via `python-dotenv`). Every send method returns `self` for fluent chaining, and network failures are logged and swallowed — a dead network never blocks the caller.
 
 ---
 
