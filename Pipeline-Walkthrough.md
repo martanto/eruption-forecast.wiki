@@ -2,17 +2,17 @@
 
 This page is the annotated tour of the two bundled entry-point scripts:
 
-- **[Research Workflow](#research-workflow-mainpy)** - `main.py` - one-shot calculate → train → predict → evaluate on a fixed date split.
+- **[Research Workflow](#research-workflow-mainpy)** - `main.py` - one-shot calculate → train → predict → evaluate → explain on a fixed date split.
 - **[Scenarios Workflow](#scenarios-workflow-scenariospy)** - `scenarios.py` - same pipeline executed once per scenario in a nine-scenario sweep.
 
-Both scripts share the same `ForecastModel` instance and the same `calculate()` output; they differ in how the `train → predict → evaluate` legs are sequenced.
+Both scripts share the same `ForecastModel` instance and the same `calculate()` output; they differ in how the `train → predict → evaluate → explain` legs are sequenced.
 
 ---
 
 ## Research Workflow (`main.py`)
 
 `main.py` runs a single, linear pipeline: it computes tremor over the whole year, 
-trains on the first seven months, forecasts the next four weeks, and evaluates against the held-out eruptions.
+trains on the first seven months, forecasts the next four weeks, evaluates against the held-out eruptions, and finishes with per-seed SHAP explanations over the tree classifiers.
 
 ### Stage flow
 
@@ -61,12 +61,22 @@ trains on the first seven months, forecasts the next four weeks, and evaluates a
 │    "prediction")    │    aggregate per-classifier metrics
 │                     │    plot_per_seed = True
 └──────────┬──────────┘
+           │  cached → {station_dir}/evaluation/prediction/{hash}.EvaluationModel.pkl
            │
            ▼
 ┌─────────────────────┐
 │  fm.EvaluationModel │  ClassifierComparator
 │      .compare()     │    ranking CSV + comparison plots
+└──────────┬──────────┘
+           │
+           ▼
+┌─────────────────────┐
+│  fm.explain(        │  ExplanationModel(model="prediction")
+│    model=           │    ExplainerEnsemble.explain()  (tree classifiers only)
+│    "prediction")    │    per-seed bar/beeswarm + per-eruption waterfalls
+│                     │  save_per_seed = True, plot_per_seed = False
 └─────────────────────┘
+           │  cached → {station_dir}/explanation/prediction/{hash}.ExplanationModel.pkl
 ```
 
 ### Per-stage notes
@@ -95,16 +105,20 @@ trains on the first seven months, forecasts the next four weeks, and evaluates a
 - Falls back to `train()`'s `eruption_dates` when called without an explicit list.
 - Writes `(n_samples, n_seeds)` `y_proba.csv` / `y_pred.csv` matrices under `evaluation/prediction/classifiers/{Clf}/predictions/` (no per-seed JSON; per-seed metric tables live in memory on `self.metrics`).
 - `plot_per_seed=True` is expensive - flip off for fast iteration.
+- `use_cache=True` (default) consults `{evaluation_dir}/{hash}.EvaluationModel.pkl` before the per-classifier `predict_proba` pass; pass `use_cache=False` to force a fresh evaluation.
 
 #### `fm.EvaluationModel.compare()`
 - Reuses the cached `MetricsEnsemble` from `evaluate()` and hands it to `ClassifierComparator`.
 - `comparator.get_ranking()` writes `comparison/metrics/ranking_recall.csv` (defaults to recall ranking - matches the training `scoring`).
 - `comparator.plot_all()` writes ROC overlay, metric bars, seed stability violins, and a comparison grid under `evaluation/prediction/comparison/figures/`.
 
-#### Optional: `fm.explain(model="prediction", plot_per_seed=True)`
-- Not called in `main.py` itself - add it after `evaluate(...)` to produce per-seed SHAP bar + beeswarm plots and per-eruption waterfall plots.
+#### `fm.explain(model="prediction", save_per_seed=True, plot_per_seed=False, max_display=20, dpi=150)`
+- Called at the end of `main.py` after `evaluate(...)`; produces per-seed SHAP bar + beeswarm plots and per-eruption waterfall plots.
 - Restricted to tree classifiers (RF / `lite-rf` / GB / XGB). Non-tree classifiers in the ensemble are skipped with a warning.
-- Sees the same `eruption_dates` fall-back as `evaluate(...)`. Output lands under `explanation/prediction/` - see [Explanation Workflow](Explanation-Workflow).
+- `eruption_dates` is passed explicitly in `main.py` (the same eight-eruption list used by `train(...)`); when omitted it falls back to `train()`'s dates just like `evaluate(...)`.
+- `save_per_seed=True` writes per-seed `shap.Explanation` pickles alongside the bundled `ClassifierExplanation_*.pkl`; `plot_per_seed=False` skips per-seed PNG rendering (aggregate bar + beeswarm still run).
+- `use_cache=True` (default) consults `{explanation_dir}/{hash}.ExplanationModel.pkl` before re-running SHAP; pass `use_cache=False` to force a fresh explanation.
+- Output lands under `explanation/prediction/` - see [Explanation Workflow](Explanation-Workflow) for the full tree.
 
 ---
 
@@ -159,10 +173,11 @@ trains on the first seven months, forecasts the next four weeks, and evaluates a
    │             eruption_dates=plot_kwargs["eruption_dates"])         │
    │       │                                                           │
    │       ▼                                                           │
-   │  send_telegram_notification(                                      │
-   │      message=f"{name}: {description}",                            │
-   │      files=[fm.PredictionModel.forecast_plot_path],               │
-   │      file_caption=f"{name}: {description}")                       │
+   │  tn = TelegramNotification(verbose=False)                        │
+   │  tn.send_message(message=f"{name}: {description}") \              │
+   │    .send_document(                                                │
+   │      file=fm.PredictionModel.forecast_plot_path,                  │
+   │      caption=f"{name}: {description}")                            │
    │       │                                                           │
    │       ▼                                                           │
    │  fm.evaluate(model="prediction", plot_per_seed=True,              │
@@ -185,7 +200,7 @@ trains on the first seven months, forecasts the next four weeks, and evaluates a
 - The outer `fm.calculate(...)` runs **once** before the loop. Its tremor frame is captured on `fm.tremor_df` and reused on every iteration - `fm.train()` reads from `fm.tremor_df`, not from disk.
 - `eruption_dates` is the **full** list of eight known eruptions on every scenario. The training window simply excludes the eruptions that haven't happened yet, and the prediction window picks them up later.
 - `plot_kwargs["eruption_dates"]` is forwarded into `fm.predict(...)` as `**plot_kwargs`, which routes them to `forecast_plots` so eruption-day markers are drawn on the per-scenario forecast plot.
-- The Telegram hook (`send_telegram_notification`) ships the per-scenario forecast PNG to the configured chat the moment `predict()` returns. The bundled `send_as_document=True` flag forces the file to be uploaded as a document rather than re-encoded as an image - preserves the full DPI plot.
+- The Telegram hook (`TelegramNotification.send_message(...).send_document(...)`) ships the per-scenario forecast PNG to the configured chat the moment `predict()` returns. Using `send_document(...)` (rather than `send_photo(...)`) forces the file to be uploaded as a document — Telegram never re-encodes it, so the full DPI plot is preserved.
 - `fm.evaluate(...)` runs **after** the notification, so by the time you see the plot in Telegram, the per-seed `y_proba` / `y_pred` matrices and aggregate metric plots are already being written in the background.
 - `fm.explain(...)` runs last in each scenario - per-seed SHAP explanations are bundled into `ClassifierExplanation_*.pkl` under `explanation/prediction/classifiers/` and per-eruption waterfall plots land under `explanation/prediction/eruptions/`. See [Explanation Workflow](Explanation-Workflow) for the full output tree.
 
@@ -220,7 +235,7 @@ See [Output Structure](Output-Structure#scenarios-layout) for the full per-scena
 | Tremor computation | once | once (reused) |
 | Training | once | once per scenario |
 | Output isolation | flat | one directory per scenario |
-| Telegram notifications | per-stage via `@notify` decorator | per-scenario forecast plot via `send_telegram_notification(...)` |
+| Telegram notifications | per-stage via `@notify` decorator | per-scenario forecast plot via `TelegramNotification().send_message(...).send_document(...)` |
 | Use case | a single research run on a fixed split | leave-one-out style sweeps, ablation over training windows |
 
 When the goal is to publish a forecast plot, use `main.py`. When the goal is to compare how forecast quality degrades as the training-window shifts, use `scenarios.py`.
