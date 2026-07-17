@@ -32,6 +32,8 @@ from eruption_forecast.dataclass import (
 )
 from eruption_forecast.model.classifier_comparator import ClassifierComparator
 from eruption_forecast.features.feature_selector import FeatureSelector
+# ⚠ Experimental — see the Feature Count Sweep wiki page:
+from eruption_forecast.features import FeatureCountSweep, sweep_feature_count
 ```
 
 ---
@@ -183,11 +185,12 @@ fm.evaluate(
     output_dir: str | None = None,
     overwrite: bool | None = None,
     n_jobs: int | None = None,
+    use_cache: bool = True,
     verbose: bool | None = None,
 ) -> Self
 ```
 
-`eruption_dates=None` falls back to the dates captured during `train()`. Always auto-calls `save_config()` at the end. Sets `self.EvaluationModel`, `self.evaluation_results`.
+`eruption_dates=None` falls back to the dates captured during `train()`. `use_cache=True` (default) consults `{evaluation_dir}/{hash}.EvaluationModel.pkl` before running the per-classifier `predict_proba` pass; pass `use_cache=False` to force a fresh evaluation even when a cached pickle exists on disk. `use_cache` is threaded down to `EvaluationModel.evaluate(..., use_cache=...)` so it gates both the internal load and the write. Independent of `overwrite`, which additionally controls plot regeneration. Always auto-calls `save_config()` at the end. Sets `self.EvaluationModel`, `self.evaluation_results`.
 
 ### `explain(...)`
 
@@ -206,11 +209,12 @@ fm.explain(
     output_dir: str | None = None,
     overwrite: bool | None = None,
     n_jobs: int | None = None,
+    use_cache: bool = True,
     verbose: bool | None = None,
 ) -> Self
 ```
 
-Requires the upstream `TrainingModel` or `PredictionModel` to exist on `self` (run `train()` and, for `model="prediction"`, `predict()` first). `eruption_dates=None` falls back to the dates captured during `train()`. Internally constructs an `ExplanationModel`, runs `explain()` then `plot()`, and sets `self.ExplanationModel`. See [Explanation Workflow](Explanation-Workflow) for the TreeExplainer constraint (RF / `lite-rf` / GB / XGB only — other classifiers are skipped with a warning).
+Requires the upstream `TrainingModel` or `PredictionModel` to exist on `self` (run `train()` and, for `model="prediction"`, `predict()` first). `eruption_dates=None` falls back to the dates captured during `train()`. `use_cache=True` (default) consults `{explanation_dir}/{hash}.ExplanationModel.pkl` before re-running SHAP; pass `use_cache=False` to force a fresh explanation even when a cached pickle exists on disk. `use_cache` is threaded down to `ExplanationModel.explain(..., use_cache=...)` so it gates both the internal load and the write. Independent of `overwrite`, which additionally controls per-classifier artefact regeneration. Internally constructs an `ExplanationModel`, runs `explain()` then `plot()`, and sets `self.ExplanationModel`. See [Explanation Workflow](Explanation-Workflow) for the TreeExplainer constraint (RF / `lite-rf` / GB / XGB only — other classifiers are skipped with a warning).
 
 ### Config round-trip
 
@@ -724,12 +728,127 @@ Used internally by `TrainingModel.fit()` per-seed (hardcoded `method="tsfresh"`)
 
 ---
 
+## FeatureCountSweep (Experimental)
+
+> **⚠ Experimental — not production-ready.** Signature, defaults, and
+> on-disk layout may change without deprecation. See
+> [Feature Count Sweep](Feature-Count-Sweep) for the full contract,
+> examples, and caveats.
+
+Post-hoc `top_n_features` recommender. Consumes per-seed FDR rankings,
+resampled ids, and tuned `best_model.pkl` files already written by
+`TrainingModel.fit()`, then re-scores each seed at multiple candidate
+`N` values.
+
+### Constructor
+
+```python
+FeatureCountSweep(
+    estimator: BaseEstimator | None = None,
+    *,
+    strategy: Literal["shared", "per-seed"] = "per-seed",
+    n_candidates: list[int] | None = None,
+    cv: BaseCrossValidator | int = 5,
+    scoring: str = "average_precision",
+    parsimony: bool = True,
+    parsimony_tolerance: float | None = None,
+    resample_method: Literal["under", "over", "auto"] | None = None,
+    minority_threshold: float = 0.15,
+    estimator_mode: Literal["default", "tuned"] = "default",
+    mode: Literal["cv", "forecast"] = "forecast",
+    n_jobs: int = 1,
+    random_state: int = 42,
+    verbose: bool = False,
+)
+```
+
+| Param | Notes |
+|-------|-------|
+| `mode` | `"forecast"` (default) — score against a held-out prediction window; `"cv"` — RFECV-analog CV inside the trainer's resampled subset |
+| `estimator_mode` | `"default"` (recommended) drops the tuned hyperparameters via `estimator.__class__()`; `"tuned"` keeps them and biases the curve toward the trained `N` |
+| `parsimony_tolerance` | `None` → adaptive 1-SE rule; float in `(0, 1)` → fractional tolerance `peak × (1 − t)` |
+| `n_jobs` | Applied over CV folds when `mode="cv"`; unused in `mode="forecast"` (one fit per `(seed, N)`) |
+
+### `.fit(...)`
+
+```python
+sweep.fit(
+    X: pd.DataFrame,
+    y: pd.Series,
+    *,
+    per_seed_inputs: dict[int, dict[str, Any]] | None = None,
+    shared_ranking: pd.Series | pd.Index | list[str] | None = None,
+    per_seed_rankings: dict[int, ...] | None = None,
+    X_test: pd.DataFrame | None = None,
+    y_test: pd.Series | None = None,
+) -> Self
+```
+
+`per_seed_inputs` / `shared_ranking` / `per_seed_rankings` are mutually
+exclusive input modes. `X_test` / `y_test` are required in
+`mode="forecast"`; missing per-seed features in `X_test` raise `KeyError`
+(never silently intersected).
+
+Populated attributes: `cv_scores_` (aggregated N × [mean, std,
+n_seeds]), `cv_scores_raw_` (full N × seed matrix), `n_features_`
+(recommended `N*`), `seed_argmax_` (per-seed argmax `N`), `support_`
+(per-seed top-`N*` feature lists).
+
+### `sweep_feature_count(...)`
+
+```python
+sweep_feature_count(
+    source: str | os.PathLike | TrainingModel,
+    *,
+    mode: Literal["cv", "forecast"] = "forecast",
+    evaluation_source: EvaluationModel | None = None,
+    classifier_name: str | None = None,
+    n_candidates: list[int] | None = None,
+    cv: BaseCrossValidator | int = 5,
+    scoring: str = "average_precision",
+    parsimony: bool = True,
+    parsimony_tolerance: float | None = None,
+    resample_method: Literal["under", "over", "auto"] | None = None,
+    minority_threshold: float = 0.15,
+    estimator_mode: Literal["default", "tuned"] = "default",
+    n_jobs: int = 1,
+    random_state: int = 42,
+    output_dir: str | None = None,
+    save: bool = True,
+    verbose: bool = False,
+) -> FeatureCountSweep | dict[str, FeatureCountSweep]
+```
+
+Convenience wrapper that harvests per-seed inputs from an existing
+`training/` directory (or live `TrainingModel`). In `mode="forecast"`,
+`evaluation_source` must be an `EvaluationModel` in prediction-reuse
+mode with a populated `y_true` (call `em.build_label(...)` or
+`em.evaluate()` first). Returns a single sweep when `classifier_name`
+is given, otherwise a dict keyed by discovered classifier names.
+
+### Persistence
+
+| Method | Notes |
+|--------|-------|
+| `sweep.save(path)` | joblib-dump the full instance |
+| `FeatureCountSweep.load(path)` | Classmethod; restore a saved sweep |
+
+`sweep_feature_count(save=True)` also writes `cv_scores.csv`,
+`cv_scores_raw.csv`, `seed_argmax_hist.csv`, `support.json`, and
+`curve.png` alongside the pickle under
+`{training_dir}/features/{cv-slug}/sweep/{mode}/{classifier}/`.
+
+---
+
 ## SeedEnsemble
 
 ```python
 class SeedEnsemble(BaseEnsemble, BaseEstimator, ClassifierMixin):
     classifier_name: str
-    seeds: list[dict]
+    seeds: list[dict]      # per-seed records: {random_state, model, feature_names}
+    features: list[str]    # sorted union of per-seed feature_names (set of features
+                           # used by at least one seed in this ensemble); populated
+                           # by every factory, empty on the bare constructor
 ```
 
 ### Construction
@@ -771,6 +890,15 @@ se.predict_with_uncertainty(
 # returns (mean_proba, std_proba, confidence, prediction)
 ```
 
+### Inspection
+
+```python
+se.features             # list[str]: sorted union of per-seed feature_names
+se.seeds                # list[dict]: per-seed records
+se[i]                   # seed record at index i (dict)
+len(se)                 # number of seeds
+```
+
 `save(path)` / `load(path)` inherited from `BaseEnsemble`.
 
 ---
@@ -778,7 +906,12 @@ se.predict_with_uncertainty(
 ## ClassifierEnsemble
 
 ```python
-class ClassifierEnsemble(BaseEnsemble, BaseEstimator, ClassifierMixin)
+class ClassifierEnsemble(BaseEnsemble, BaseEstimator, ClassifierMixin):
+    ensembles: dict[str, SeedEnsemble]   # classifier name → its SeedEnsemble
+    features: list[str]                  # sorted union of SeedEnsemble.features
+                                         # across every registered classifier;
+                                         # populated by every factory, empty on
+                                         # the bare constructor
 ```
 
 ### Construction (classmethods)
@@ -802,6 +935,8 @@ ce.predict_with_uncertainty(X: pd.DataFrame, threshold: float = 0.5)
 
 ```python
 ce.classifiers          # list[str]: classifier class names in registration order
+ce.features             # list[str]: sorted union of SeedEnsemble.features across
+                        #            every registered classifier
 ce[name]                # SeedEnsemble for the named classifier
 len(ce)                 # number of classifiers
 ```

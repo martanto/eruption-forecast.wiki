@@ -29,8 +29,17 @@ Every pipeline run writes under a single station directory:
 │   │   ├── seed/{seed:05d}.csv                               # Top-N features per seed
 │   │   ├── seed/figures/{seed:05d}.png                       # Per-seed importance plots (plot_features=True)
 │   │   ├── resampled/{seed:05d}.csv                          # Per-seed (id + is_erupted) — features recovered via features_df.loc[ids]
-│   │   ├── top_{N}_features.csv                              # Aggregated top-N across all seeds
-│   │   └── top_{N}_features.png                              # Aggregated importance plot
+│   │   ├── significant_features.csv                          # Raw per-seed rows concatenated (features + score)
+│   │   ├── top_features.csv                                  # Full ranked list (all features, sorted by score desc, mean_score asc)
+│   │   ├── top_{N}_features.csv                              # Top-N subset of top_features.csv
+│   │   ├── top_{N}_features.png                              # Aggregated importance plot
+│   │   └── sweep/{mode}/{classifier-name}/                   # ⚠ Experimental — FeatureCountSweep outputs (sweep_feature_count)
+│   │       ├── cv_scores.csv                                 # Aggregated summary (N, mean, std, n_seeds)
+│   │       ├── cv_scores_raw.csv                             # Full (N × seed) score matrix
+│   │       ├── seed_argmax_hist.csv                          # Per-seed argmax N
+│   │       ├── support.json                                  # {"n_features": N*, "seeds": {seed: [features…]}}
+│   │       ├── curve.png                                     # mean±std curve + argmax histogram
+│   │       └── FeatureCountSweep.pkl                         # Full sweep instance (FeatureCountSweep.load(path))
 │   │
 │   └── classifiers/
 │       ├── ClassifierEnsemble_{cv-slug}.pkl                  # Bundled ClassifierEnsemble (all classifiers)
@@ -198,8 +207,11 @@ explanation/{training|prediction}/
 The `.params.json` is what was hashed to produce the filename. When `use_cache=True` 
 and the next run computes the same identity, the `.pkl` is loaded instead of recomputed.
 
-`fm.train(..., use_cache=True)` (default) and `fm.predict(..., use_cache=True)` 
-(default) use the cache; flip to `False` to force a clean run.
+`fm.train(..., use_cache=True)`, `fm.predict(..., use_cache=True)`, `fm.evaluate(..., use_cache=True)`,
+and `fm.explain(..., use_cache=True)` (all defaults) use the cache; flip any of them to
+`False` to force a clean run of that stage. `use_cache` gates both the load and the write —
+it is independent of `overwrite`, which additionally controls plot / per-classifier artefact
+regeneration.
 
 ---
 
@@ -241,7 +253,10 @@ tremor - only the train/predict/evaluate legs are repeated.
 | Per-day tremor plots | `tremor/figures/` |
 | The features tsfresh extracted | `training/features/{cv}/features-matrix_*.parquet` |
 | Per-seed feature picks | `training/features/{cv}/seed/{seed:05d}.csv` |
+| Raw per-seed picks concatenated | `training/features/{cv}/significant_features.csv` |
+| Full ranked feature list (all features) | `training/features/{cv}/top_features.csv` |
 | The aggregated top-N features | `training/features/{cv}/top_{N}_features.csv` |
+| ⚠ Experimental — post-hoc sweep results | `training/features/{cv}/sweep/{mode}/{classifier-name}/` |
 | Individual trained models | `training/classifiers/{clf}/{cv}/models/{seed:05d}.pkl` |
 | The single-classifier ensemble | `training/classifiers/{clf}/{cv}/SeedEnsemble_*.pkl` |
 | The all-classifiers ensemble | `training/classifiers/ClassifierEnsemble_{cv}.pkl` |
