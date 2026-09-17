@@ -74,7 +74,7 @@ ForecastModel(
 | `output_dir` | `str \| None` | `None` | Defaults to `{cwd}/output` (or `{root_dir}/output` when `root_dir` set) |
 | `root_dir` | `str \| None` | `None` | Anchor for relative `output_dir` |
 | `overwrite` | `bool` | `False` | Default for stage methods |
-| `n_jobs` | `int` | `1` | Default for stage methods; clamped to `cpu_count - 2` |
+| `n_jobs` | `int` | `1` | Default for stage methods; clamped to `total_cpu` (which is `cpu_count() - 2` with a floor of 1) when caller exceeds it |
 | `verbose` | `bool` | `False` | Default for stage methods |
 
 ### `calculate(...)`
@@ -351,9 +351,13 @@ pm.forecast(
     plot_threshold: float = 0.5,
     plot_title: str | None = None,
     plot_pdf: bool = True,
+    plot_start_date: str | None = None,
+    plot_end_date: str | None = None,
     **plot_kwargs,
 ) -> pd.DataFrame
 ```
+
+`plot_start_date` / `plot_end_date` narrow the forecast plot's x-axis without touching the inference window; both default to `None` (full range). Internally forwarded to `plot_forecast(start_date=..., end_date=...)`; the `plot_` prefix disambiguates from the constructor's forecast-period `start_date` / `end_date`. From `fm.predict(...)`, pass the same two names as extra kwargs — `**plot_kwargs` routes them through.
 
 `forecast()` returns the results DataFrame indexed by datetime with one column per `{classifier}_{eruption_probability|uncertainty|confidence|prediction}` plus the four `consensus_*` columns. Also sets `pm.results` and `pm.forecast_plot_path`.
 
@@ -972,6 +976,33 @@ se[i]                   # seed record at index i (dict)
 len(se)                 # number of seeds
 ```
 
+### Per-seed matrix cache
+
+```python
+se.probabilities        # pd.DataFrame | None: (n_samples, n_seeds), columns
+                        #   seed_{random_state:05d}. None until a prediction runs.
+se.predictions          # pd.DataFrame | None: same shape, int8 dtype.
+
+# Populated automatically by predict_with_uncertainty(X), which delegates to
+# save_matrices — writes both DataFrames to Parquet AND caches them on self.
+se.save_matrices(
+    output_dir: str,
+    probabilities: np.ndarray,
+    predictions: np.ndarray,
+    index: pd.Index | None = None,
+    verbose: bool = False,
+) -> tuple[str, str]  # returns (probabilities_path, predictions_path)
+
+# Rehydrate the two attributes after a bare pickle / from_any load without
+# re-running prediction — pass the matching Parquet files written by
+# save_matrices (typically {output_dir}/{classifier_name}_seed_*.parquet).
+se.load_matrices(
+    probabilities_path: str,
+    predictions_path: str,
+    verbose: bool = False,
+) -> Self
+```
+
 `save(path)` / `load(path)` inherited from `BaseEnsemble`.
 
 ---
@@ -1141,7 +1172,7 @@ and translate that mapping.
 ### Writers — `alias` + `description` columns
 
 ```python
-from eruption_forecast.utils.dataframe import (
+from eruption_forecast.utils.feature_utils import (
     concat_significant_features,
     find_common_features,
 )
@@ -1177,7 +1208,7 @@ reflect the actual Hz values.
 ### Reader — `load_feature_aliases`
 
 ```python
-from eruption_forecast.utils.dataframe import load_feature_aliases
+from eruption_forecast.utils.feature_utils import load_feature_aliases
 
 load_feature_aliases(
     source: str | pd.DataFrame,
@@ -1203,7 +1234,7 @@ frame lacks the `alias` column (typical mistake: pointing at
 ### Backfill — `update_top_features_csv`
 
 ```python
-from eruption_forecast.utils.dataframe import update_top_features_csv
+from eruption_forecast.utils.feature_utils import update_top_features_csv
 
 update_top_features_csv(
     csv_path: str,
@@ -1348,7 +1379,7 @@ frames cannot be aligned (length mismatch, missing `id` column, missing
 ## Merging training + prediction feature matrices
 
 ```python
-from eruption_forecast.utils.dataframe import merge_features_matrix
+from eruption_forecast.utils.feature_utils import merge_features_matrix
 
 merge_features_matrix(
     training_features_matrix: str | pd.DataFrame,

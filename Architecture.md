@@ -323,7 +323,7 @@ ForecastConfig
 
 `notify(task)` wraps a function with success and error Telegram messages (MarkdownV2 body, hostname, elapsed time, exception details). `timer(name, send_to=None)` logs the wrapped function's elapsed wall-clock time via `loguru`; passing `send_to="telegram"` also mirrors the message to Telegram.
 
-Both decorators delegate to `TelegramNotification` (`notification/telegram.py`), a fluent-chain client wrapping the Telegram Bot API. It exposes `send_message(...)`, `send_document(...)`, `send_photo(...)`, and `send_media_group(...)`; every send method returns `self` so calls can be chained (`tn.send_message(...).send_document(...)`). Credentials are resolved from constructor arguments or the `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` environment variables. Every network failure is logged and swallowed, so a dead network never blocks the caller. `scenarios.py` uses this class directly to ship each per-scenario forecast PNG next to a title message.
+Both decorators delegate to `TelegramNotification` (`notification/telegram.py`), a fluent-chain client wrapping the Telegram Bot API. It exposes `send_message(...)`, `send_document(...)`, `send_photo(...)`, and `send_media_group(...)`; every send method returns `self` so calls can be chained (`tn.send_message(...).send_document(...)`). Credentials are resolved from constructor arguments or the `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` environment variables. Every network failure is logged and swallowed, so a dead network never blocks the caller. `ForecastModelScenario.run()` (driven by `forecast-scenario.py`) uses this class directly to ship each per-scenario forecast PNG.
 
 ### 3.10 Utils (`utils/`)
 
@@ -502,9 +502,10 @@ Evaluation is **never cached** - the on-disk matrices act as the cache and `Metr
 | `utils/ml.py`        | `random_under_sampler`, `resample`, `load_features_resampled`, `temporal_train_test_split`, `get_significant_features`, `get_classifier_models`, `grid_search_cv`, `save_model_json`, `compute_seed`, `build_y_true`, `build_classifier_ensemble_summary`, `compute_threshold_metrics`, `compute_aggregate_threshold_metrics` |
 | `utils/validation.py`| `validate_random_state`, `validate_date_ranges`, `validate_window_step`, `validate_columns`, `check_sampling_consistency` |
 | `utils/pathutils.py` | `pdf_metadata`, `resolve_output_dir`, `ensure_dir`, `save_figure`, `save_figure_as_pdf`, `save_data`, `load_json`, `load_pickle`, `setup_nslc_directories`, `generate_features_filepaths` |
-| `utils/dataframe.py` | `load_label_csv`, `load_datetime_indexed`, `load_features_matrix`, `load_select_features`, `load_feature_aliases`, `update_top_features_csv`, `concat_features`, `concat_significant_features`, `find_common_features`, `merge_features_matrix`, `get_envelope_values`, `remove_anomalies`, `to_series` |
+| `utils/dataframe.py` | `load_label_csv`, `load_datetime_indexed`, `load_features_matrix`, `get_envelope_values`, `remove_anomalies`, `to_series` |
+| `utils/feature_utils.py` | `load_select_features`, `load_feature_aliases`, `migrate_score_column`, `update_top_features_csv`, `concat_features`, `concat_significant_features`, `find_common_features`, `merge_features_matrix` |
 | `utils/formatting.py`| `slugify`, `slugify_class_name`, `shorten_feature_name`, `humanize_feature_name`, `get_classifier_label`      |
 
 `utils/ml.save_model_json` writes the per-classifier trained-model JSON registry (one record per seed, each with the inline top-N feature list and the path to the seed's `.pkl`). `TrainingModel.build_seed_ensemble` reads that registry via `SeedEnsemble.from_any` to package every seed into a `SeedEnsemble`, and the per-classifier `SeedEnsemble`s are then merged into a `ClassifierEnsemble` (`build_classifier_ensemble`). All three steps run at the end of `TrainingModel.fit()`.
 
-`utils/formatting.slugify` is what turns `"Scenario 1"` into `scenario-1` for the per-scenario `output_dir` used in `scenarios.py`.
+`utils/formatting.slugify` is what turns `"Scenario 1"` into `scenario-1` for the per-scenario `output_dir` built inside `ForecastModelScenario.run()`.
