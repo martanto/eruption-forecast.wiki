@@ -72,7 +72,7 @@ Both modes share the same per-seed SHAP engine
 ```
 For each SeedEnsemble in ClassifierEnsemble:
     skip non-tree classifier (warn)
-    For each seed in SeedEnsemble.seeds:
+    For each seed in SeedEnsemble.seeds:              # parallel when n_jobs > 1
         shap.TreeExplainer(model, features_df[seed.feature_names])
             → shap.Explanation
         normalise_shap_values()       # pick positive-class slice
@@ -90,6 +90,10 @@ For each ClassifierExplanation:
 
 Result on the instance: `em.explanations: list[ClassifierExplanation]`.
 See [Per-eruption waterfall selection](#per-eruption-waterfall-selection) for how the argmax pick is chosen.
+
+### Parallelism
+
+The per-seed SHAP compute inside `ExplainerEnsemble.explain_classifier` reads `self.n_jobs` from the `ExplainerEnsemble` constructor (in turn forwarded from `ExplanationModel.n_jobs` — itself inherited from `ForecastModel(n_jobs=...)`). `n_jobs=1` runs the seed loop serially; `> 1` dispatches seeds via `joblib.Parallel(backend="loky")`, mirroring the `TrainingModel._run_jobs` pattern. Result order is preserved. The same `self.n_jobs` also drives `plot_seed()`'s per-seed bar/beeswarm dispatch; `plot_waterfall()` and `plot_aggregate()` run serially. Classifiers are always processed serially at the outer loop — only the seed loop parallelizes.
 
 ### `ForecastModel.explain()` signature
 
@@ -144,6 +148,88 @@ is available; per-seed bar + beeswarm rendering is gated on
 `plot_per_seed`; per-classifier aggregate bar + beeswarm rendering
 (stacks every seed into the NaN-padded union feature space) is gated
 on `plot_aggregate`.
+
+---
+
+## Dataclass composition
+
+Two dataclass families back the stage, and `ExplanationModel` owns both.
+The SHAP payload tree in `dataclass/classifier_explanation.py` is
+populated eagerly by `explain()` and cached on
+`self.explanations`. The probability rollup in
+`dataclass/classifier_ensemble_summary.py` is built lazily inside
+`plot()` — one `ClassifierEnsembleSummary` per classifier, discarded
+after the waterfalls render. The waterfall picker crosses from the
+rollup to the SHAP payload through `(random_state, index)`.
+
+```
+model/explanation_model.py
+┌────────────────────────────────────────────────────────────────────┐
+│ ExplanationModel                                                   │
+│                                                                    │
+│   ClassifierEnsemble    reused from TrainingModel / PredictionModel│
+│   features_df, eruption_dates                                      │
+│                                                                    │
+│   .explain()  ── ExplainerEnsemble.explain() ─────►                │
+│                     .explanations: list[ClassifierExplanation]     │
+│                     (cached on the instance)                       │
+│                                                                    │
+│   .plot()     ── ExplainerEnsemble.plot_waterfall() ─────►         │
+│                     build_classifier_ensemble_summary(...)         │
+│                     → ClassifierEnsembleSummary per classifier     │
+│                     (transient; not stored on the instance)        │
+└──────────────────────────────┬─────────────────────────────────────┘
+                               │
+               ┌───────────────┴──────────────────┐
+               ▼                                  ▼
+  dataclass/classifier_                dataclass/classifier_
+  explanation.py                       ensemble_summary.py
+  (SHAP payload, eager)                (probability rollup, lazy)
+
+  ClassifierExplanation                ClassifierEnsembleSummary
+   ├─ classifier_name: str              ├─ classifier_name: str
+   └─ seeds: list[SeedExplanation]      ├─ highest / lowest
+        ├─ random_state: int            │     ProbabilityPick | None
+        └─ shap_values:                 └─ eruption_windows[]
+           shap.Explanation                  EruptionWindow
+           (n_samples × n_features)           ├─ eruption_date: str
+                                              ├─ highest / lowest
+                                              │     ProbabilityPick
+                                              │      ├─ random_state
+                                              │      ├─ index
+                                              │      ├─ datetime
+                                              │      └─ value
+                                              └─ seeds[]
+                                                   SeedSummary
+                                                    ├─ random_state
+                                                    ├─ highest  ProbabilityPick
+                                                    └─ lowest   ProbabilityPick
+
+── bridge: plot_classifier_waterfall crosses the two sides ──
+
+  EruptionWindow.highest.random_state ──┐
+                                        ├─► ClassifierExplanation
+  EruptionWindow.highest.index ─────────┘        .seeds[random_state]
+                                                 .shap_values[index]
+                                                 → single-row shap.Explanation
+                                                 → plot_shap_waterfall(...)
+```
+
+Both hierarchies live **per classifier** — one `ClassifierExplanation`
+and one `ClassifierEnsembleSummary` per `SeedEnsemble` in the wrapped
+`ClassifierEnsemble`. `SeedExplanation`, `ProbabilityPick`,
+`SeedSummary` and `EruptionWindow` are all `frozen` dataclasses so the
+rollup can be re-scanned or serialised without accidental mutation;
+`ClassifierExplanation` and `ClassifierEnsembleSummary` stay mutable
+because their inner lists are populated incrementally by their
+respective builders.
+
+The `(random_state, index)` bridge relies on the same alignment
+invariant `plot_classifier_waterfall` uses (see [Per-eruption waterfall
+selection](#per-eruption-waterfall-selection)): per-seed SHAP
+explanations are built against the same `features_df` positional order
+the ensemble scored, so `index` picks the same observation on both
+sides.
 
 ---
 
